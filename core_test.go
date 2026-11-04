@@ -47,11 +47,25 @@ func TestIdleTrimCollapsesBurstsIntoOne(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		c.trimWhenIdle()
-		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(80 * time.Millisecond)
 	if n := trims.Load(); n != 1 {
 		t.Fatalf("trimmed %d times for one idle period, want 1", n)
+	}
+}
+
+func TestIdleTrimDropsATimerThatFiredBeforeBeingReplaced(t *testing.T) {
+	trims := countTrims(t)
+	c := NewCore(embeddedFiles, nil)
+
+	c.uiMu.Lock()
+	c.scheduleTrimLocked()
+	time.Sleep(60 * time.Millisecond)
+	c.scheduleTrimLocked()
+	c.uiMu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+	if n := trims.Load(); n != 1 {
+		t.Fatalf("a timer that fired while being replaced still trimmed: %d trims, want 1", n)
 	}
 }
 

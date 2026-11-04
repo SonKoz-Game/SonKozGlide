@@ -47,6 +47,7 @@ type Core struct {
 	ui        *uiProcess
 	quitting  bool
 	trimTimer *time.Timer
+	trimGen   uint64
 }
 
 type uiProcess struct {
@@ -175,12 +176,18 @@ func (c *Core) serveUI(ui *uiProcess) {
 func (c *Core) trimWhenIdle() {
 	c.uiMu.Lock()
 	defer c.uiMu.Unlock()
+	c.scheduleTrimLocked()
+}
+
+func (c *Core) scheduleTrimLocked() {
 	if c.trimTimer != nil {
 		c.trimTimer.Stop()
 	}
+	c.trimGen++
+	gen := c.trimGen
 	c.trimTimer = time.AfterFunc(idleTrimDelay, func() {
 		c.uiMu.Lock()
-		idle := c.ui == nil && !c.quitting
+		idle := gen == c.trimGen && c.ui == nil && !c.quitting
 		c.uiMu.Unlock()
 		if idle {
 			trimFn()
