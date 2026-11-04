@@ -1,4 +1,4 @@
-version: "2026.09.30-1"
+version: "2026.11.05-1"
 
 platforms:
 
@@ -83,3 +83,44 @@ platforms:
       shared_cdn:
         domains: [fbcdn.net]
         wildcards: ["*.fbcdn.net"]
+
+  vk:
+    aliases: [vkontakte, vkvideo]
+    categories:
+      web_api:
+        domains:
+          - vk.com
+          - vk.ru
+          - vkontakte.ru
+          - vkontakte.com
+          - mvk.com
+          - vk.me
+          - vk.cc
+          - vk.link
+          - vk.design
+        asn: [AS47764]
+      video_media:
+        domains:
+          - vkvideo.ru
+          - vkuservideo.net
+          - vkuservideo.ru
+          - vkuservideo.com
+          - vkuseraudio.net
+          - vkuseraudio.ru
+          - vkuseraudio.com
+          - vkuserlive.com
+          - vkuserlive.net
+          - mycdn.me
+          - okcdn.ru
+      assets_cdn:
+        domains:
+          - userapi.com
+          - userapi.ru
+          - vkuser.net
+          - vkuser.ru
+          - vkuserphoto.ru
+          - vk-cdn.net
+          - cdn-vk.net
+          - cdn-vk.ru
+          - vk-portal.net
+          - vkcdnservice.com

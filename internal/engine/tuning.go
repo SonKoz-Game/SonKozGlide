@@ -23,6 +23,7 @@ const (
 	tuningStatusOK      = "ok"
 	tuningStatusFixed   = "fixed"
 	tuningStatusSkipped = "skipped"
+	tuningStatusLimited = "limited"
 )
 
 var mtuCandidates = []int{1500, 1492, 1480, 1460, 1452, 1420, 1400, 1360, 1300, 1280}

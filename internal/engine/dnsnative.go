@@ -71,11 +71,11 @@ func setInterfaceNameServers(guid string, servers string, v6 bool) error {
 	return nil
 }
 
-func applyDNSServersNative(iface netInterface) error {
-	if err := setInterfaceNameServers(iface.GUID, dnsServerCSV(false), false); err != nil {
+func applyDNSServersNative(iface netInterface, targets dnsTargets) error {
+	if err := setInterfaceNameServers(iface.GUID, targets.v4, false); err != nil {
 		return err
 	}
-	if err := setInterfaceNameServers(iface.GUID, v6ServerCSV(), true); err != nil {
+	if err := setInterfaceNameServers(iface.GUID, targets.v6, true); err != nil {
 		appendEngineLog(fmt.Sprintf("dns: ipv6 servers not set on %d: %v", iface.Index, err))
 	}
 	return nil

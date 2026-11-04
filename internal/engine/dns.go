@@ -23,6 +23,10 @@ const (
 	dnsVerifySlowThreshold = 1200 * time.Millisecond
 	dnsFindingName         = "Guvenli DNS"
 	dnsApplyRetryLimit     = 4
+
+	dnsModeNative = "native"
+	dnsModeProxy  = "proxy"
+	dnsModePlain  = "plain"
 )
 
 var dnsVerifyTargets = []string{"www.microsoft.com", "www.cloudflare.com"}
@@ -42,10 +46,23 @@ var encryptedDNSServersV6 = []dohServer{
 	{IP: "2001:4860:4860::8888", Template: "https://dns.google/dns-query"},
 }
 
+type dnsTargets struct {
+	v4 string
+	v6 string
+}
+
+var loopbackDNSTargets = dnsTargets{v4: "127.0.0.1", v6: "::1"}
+
+func publicDNSTargets() dnsTargets {
+	return dnsTargets{v4: dnsServerCSV(false), v6: v6ServerCSV()}
+}
+
 var (
 	dnsMu            sync.Mutex
 	dnsWanted        bool
 	dnsTemplatesOn   bool
+	dnsMode          string
+	dnsActiveProxy   localDNSProxy
 	dnsAppliedIfaces = map[int]bool{}
 	dnsAttempted     bool
 	dnsAttemptSig    string
@@ -58,6 +75,9 @@ var (
 	dnsServerRestorer  = restoreDNSServers
 	dnsTemplateSetter  = configureDoHTemplates
 	dnsCacheFlusher    = flushSystemDNSCache
+	dnsNativeDoH       = nativeDoHSupported
+	dnsProxyStarter    = startLocalDNSProxy
+	dnsPortFree        = dnsLoopbackPortFree
 )
 
 type dnsInterfaceBackup struct {
@@ -139,12 +159,15 @@ func ensureEncryptedDNS() {
 		return
 	}
 
-	if !dnsTemplatesOn {
+	if dnsMode == "" {
+		dnsMode = selectDNSMode()
+	}
+	if dnsMode == dnsModeNative && !dnsTemplatesOn {
 		dnsTemplateSetter(true)
 		dnsTemplatesOn = true
 	}
 
-	applied := dnsServerApplier(pending)
+	applied := dnsServerApplier(pending, dnsModeTargets())
 	for index := range applied {
 		dnsAppliedIfaces[index] = true
 	}
@@ -166,6 +189,15 @@ func ensureEncryptedDNS() {
 	dnsCacheFlusher()
 
 	elapsed, ok := verifyEncryptedDNS()
+	if ok && dnsMode == dnsModeProxy && dnsActiveProxy.Served() == 0 {
+		appendEngineLog("dns: resolution works but did not pass through the local DoH proxy")
+		setDNSFinding(&TuningFinding{
+			Name:   dnsFindingName,
+			Status: tuningStatusLimited,
+			Detail: fmt.Sprintf("sifresiz calisiyor (%d ms), sorgular baska bir yoldan gidiyor", elapsed.Milliseconds()),
+		})
+		return
+	}
 	if !ok {
 		appendEngineLog("dns: encrypted DNS does not resolve, reverting to the original resolvers")
 		sig := dnsAttemptSig
@@ -180,6 +212,16 @@ func ensureEncryptedDNS() {
 		return
 	}
 
+	if dnsMode == dnsModePlain {
+		setDNSFinding(&TuningFinding{
+			Name:   dnsFindingName,
+			Status: tuningStatusLimited,
+			Detail: fmt.Sprintf("sifresiz calisiyor (%d ms), sifreli baglanti kurulamadi", elapsed.Milliseconds()),
+		})
+		appendEngineLog(fmt.Sprintf("dns: plain DNS applied on %d interface(s), not encrypted", len(applied)))
+		return
+	}
+
 	status := tuningStatusFixed
 	detail := fmt.Sprintf("etkin (%d ms)", elapsed.Milliseconds())
 	if elapsed > dnsVerifySlowThreshold {
@@ -188,7 +230,37 @@ func ensureEncryptedDNS() {
 		appendEngineLog(fmt.Sprintf("dns: encrypted DNS is slow (%d ms)", elapsed.Milliseconds()))
 	}
 	setDNSFinding(&TuningFinding{Name: dnsFindingName, Status: status, Detail: detail})
-	appendEngineLog(fmt.Sprintf("dns: encrypted DNS (DoH) applied on %d interface(s)", len(applied)))
+	appendEngineLog(fmt.Sprintf("dns: encrypted DNS (DoH, %s) applied on %d interface(s)", dnsMode, len(applied)))
+}
+
+func selectDNSMode() string {
+	if dnsNativeDoH() {
+		return dnsModeNative
+	}
+	proxy, err := dnsProxyStarter()
+	if err != nil {
+		appendEngineLog("dns: Windows has no built-in DoH and the local DoH proxy did not start, using plain DNS: " + err.Error())
+		return dnsModePlain
+	}
+	dnsActiveProxy = proxy
+	appendEngineLog("dns: Windows has no built-in DoH, using the local DoH proxy")
+	return dnsModeProxy
+}
+
+func dnsModeTargets() dnsTargets {
+	if dnsMode == dnsModeProxy {
+		return loopbackDNSTargets
+	}
+	return publicDNSTargets()
+}
+
+func stopDNSProxyLocked() {
+	if dnsActiveProxy != nil {
+		dnsActiveProxy.Close()
+		dnsActiveProxy = nil
+		appendEngineLog("dns: local DoH proxy stopped")
+	}
+	dnsMode = ""
 }
 
 func dnsStepResult() (string, string) {
@@ -208,6 +280,8 @@ func dnsStepResult() (string, string) {
 		switch {
 		case finding.Status == tuningStatusFixed:
 			return stepDone, "doh"
+		case finding.Status == tuningStatusLimited:
+			return stepDone, "plain"
 		case strings.Contains(finding.Detail, "yavas"):
 			return stepDone, "slow"
 		default:
@@ -240,13 +314,57 @@ func refreshEncryptedDNSIfNetworkChanged() {
 	go func() {
 		defer dnsRefreshBusy.Store(false)
 		appendEngineLog("dns: network interfaces changed, re-checking encrypted DNS")
+		dnsProxyClient.CloseIdleConnections()
 		ensureEncryptedDNS()
 	}()
 }
 
 func dnsBackupFor(iface netInterface) dnsInterfaceBackup {
 	static4, static6 := staticNameServers(iface.GUID)
+	if leftoverProxyDNS(static4, static6) {
+		appendEngineLog(fmt.Sprintf("dns: interface %d still points at a stopped local proxy, it will be restored to automatic DNS", iface.Index))
+		static4, static6 = "", ""
+	}
 	return backupFromInterface(iface, static4, static6)
+}
+
+func leftoverProxyDNS(static4 string, static6 string) bool {
+	if !onlyProxyAddresses(static4) || (static6 != "" && !onlyProxyAddresses(static6)) {
+		return false
+	}
+	return dnsActiveProxy != nil || dnsPortFree()
+}
+
+func onlyProxyAddresses(csv string) bool {
+	servers := strings.FieldsFunc(csv, func(r rune) bool { return r == ',' || r == ' ' })
+	if len(servers) == 0 {
+		return false
+	}
+	for _, server := range servers {
+		if server != loopbackDNSTargets.v4 && server != loopbackDNSTargets.v6 {
+			return false
+		}
+	}
+	return true
+}
+
+func repairLeftoverProxyDNS() {
+	ifaces, err := dnsInterfaceLister()
+	if err != nil {
+		return
+	}
+	var stale []dnsInterfaceBackup
+	for _, iface := range ifaces {
+		if onlyProxyAddresses(strings.Join(iface.DNSServers, ",")) {
+			stale = append(stale, dnsInterfaceBackup{Index: iface.Index, Alias: iface.Alias, GUID: iface.GUID, Mode: "dhcp", Mode6: "dhcp"})
+		}
+	}
+	if len(stale) == 0 || !dnsPortFree() {
+		return
+	}
+	dnsServerRestorer(stale)
+	dnsCacheFlusher()
+	appendEngineLog(fmt.Sprintf("dns: %d interface(s) pointed at a stopped local proxy, restored to automatic DNS", len(stale)))
 }
 
 func backupFromInterface(iface netInterface, static4 string, static6 string) dnsInterfaceBackup {
@@ -328,13 +446,18 @@ func restoreDNSLocked() {
 			dnsTemplateSetter(false)
 			dnsTemplatesOn = false
 		}
+		stopDNSProxyLocked()
+		repairLeftoverProxyDNS()
 		return
 	}
 
 	dnsServerRestorer(backup.Interfaces)
-	dnsTemplateSetter(false)
+	if dnsMode != dnsModeProxy && dnsMode != dnsModePlain {
+		dnsTemplateSetter(false)
+	}
 	dnsTemplatesOn = false
 	dnsCacheFlusher()
+	stopDNSProxyLocked()
 
 	backup.Applied = false
 	if err := saveDNSBackup(backup); err != nil {
@@ -343,11 +466,11 @@ func restoreDNSLocked() {
 	appendEngineLog("dns: original DNS settings restored")
 }
 
-func applyDNSServers(ifaces []netInterface) map[int]bool {
+func applyDNSServers(ifaces []netInterface, targets dnsTargets) map[int]bool {
 	applied := make(map[int]bool)
 	var fallback []netInterface
 	for _, iface := range ifaces {
-		err := applyDNSServersNative(iface)
+		err := applyDNSServersNative(iface, targets)
 		if err == nil {
 			applied[iface.Index] = true
 			continue
@@ -360,15 +483,15 @@ func applyDNSServers(ifaces []netInterface) map[int]bool {
 	if len(fallback) == 0 {
 		return applied
 	}
-	for index := range applyDNSServersPS(fallback) {
+	for index := range applyDNSServersPS(fallback, targets) {
 		applied[index] = true
 	}
 	return applied
 }
 
-func applyDNSServersPS(ifaces []netInterface) map[int]bool {
-	dualStack := psServerList(dnsServerCSV(true))
-	v4Only := psServerList(dnsServerCSV(false))
+func applyDNSServersPS(ifaces []netInterface, targets dnsTargets) map[int]bool {
+	dualStack := psServerList(targets.v4 + "," + targets.v6)
+	v4Only := psServerList(targets.v4)
 
 	var script strings.Builder
 	for _, iface := range ifaces {

@@ -442,6 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (event.state === 'active') return { state: 'active', title: 'Güvenli DNS uygulanıyor', detail: 'DoH' };
                 if (event.detail === 'doh') return { state: 'done', title: 'Güvenli DNS etkin', detail: 'Cloudflare · Google' };
                 if (event.detail === 'slow') return { state: 'warn', title: 'Güvenli DNS yavaş', detail: 'tercihlerden kapatılabilir' };
+                if (event.detail === 'plain') return { state: 'warn', title: 'DNS şifrelenemedi', detail: 'Cloudflare · Google' };
                 if (event.detail === 'reverted') return { state: 'warn', title: 'Güvenli DNS geri alındı', detail: 'önceki DNS' };
                 if (event.detail === 'off') return { state: 'skipped', title: 'Güvenli DNS kapalı', detail: 'tercihlerden' };
                 return { state: 'skipped', title: 'Güvenli DNS bekliyor', detail: 'ağ bekleniyor' };
@@ -818,7 +819,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const TUNING_STATUS = {
         ok: { type: 'ok', label: 'Sorun yok' },
         fixed: { type: 'ok', label: 'Düzeltildi' },
-        skipped: { type: 'info', label: 'Kontrol edilemedi' }
+        skipped: { type: 'info', label: 'Kontrol edilemedi' },
+        limited: { type: 'warning', label: 'Şifresiz' }
     };
 
     function supportRow(type, title, detail) {

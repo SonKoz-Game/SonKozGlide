@@ -113,12 +113,28 @@ func TestParseIndexResultsSeparatesSuccessAndFailure(t *testing.T) {
 }
 
 type dnsStub struct {
-	ifaces   []netInterface
-	applied  [][]int
-	restored int
-	verifyOK bool
-	failSets int
+	ifaces       []netInterface
+	applied      [][]int
+	targets      []dnsTargets
+	restored     int
+	restoredWith [][]dnsInterfaceBackup
+	templates    []bool
+	verifyOK     bool
+	failSets     int
+	win10        bool
+	proxyErr     error
+	proxy        *fakeDNSProxy
+	proxyBypass  bool
+	portBusy     bool
 }
+
+type fakeDNSProxy struct {
+	served uint64
+	closed int
+}
+
+func (p *fakeDNSProxy) Close()         { p.closed++ }
+func (p *fakeDNSProxy) Served() uint64 { return p.served }
 
 func installDNSStub(t *testing.T, stub *dnsStub) {
 	t.Helper()
@@ -126,9 +142,20 @@ func installDNSStub(t *testing.T, stub *dnsStub) {
 
 	oldLister, oldApplier, oldRestorer := dnsInterfaceLister, dnsServerApplier, dnsServerRestorer
 	oldTemplates, oldFlush, oldVerifier := dnsTemplateSetter, dnsCacheFlusher, dnsVerifier
+	oldNative, oldStarter, oldPortFree := dnsNativeDoH, dnsProxyStarter, dnsPortFree
 
+	dnsNativeDoH = func() bool { return !stub.win10 }
+	dnsProxyStarter = func() (localDNSProxy, error) {
+		if stub.proxyErr != nil {
+			return nil, stub.proxyErr
+		}
+		stub.proxy = &fakeDNSProxy{}
+		return stub.proxy, nil
+	}
+	dnsPortFree = func() bool { return !stub.portBusy }
 	dnsInterfaceLister = func() ([]netInterface, error) { return stub.ifaces, nil }
-	dnsServerApplier = func(ifaces []netInterface) map[int]bool {
+	dnsServerApplier = func(ifaces []netInterface, targets dnsTargets) map[int]bool {
+		stub.targets = append(stub.targets, targets)
 		indexes := make([]int, 0, len(ifaces))
 		ok := make(map[int]bool)
 		for _, iface := range ifaces {
@@ -142,19 +169,29 @@ func installDNSStub(t *testing.T, stub *dnsStub) {
 		}
 		return ok
 	}
-	dnsServerRestorer = func([]dnsInterfaceBackup) { stub.restored++ }
-	dnsTemplateSetter = func(bool) {}
+	dnsServerRestorer = func(ifaces []dnsInterfaceBackup) {
+		stub.restored++
+		stub.restoredWith = append(stub.restoredWith, ifaces)
+	}
+	dnsTemplateSetter = func(enable bool) { stub.templates = append(stub.templates, enable) }
 	dnsCacheFlusher = func() {}
-	dnsVerifier = func() (time.Duration, bool) { return 20 * time.Millisecond, stub.verifyOK }
+	dnsVerifier = func() (time.Duration, bool) {
+		if stub.verifyOK && stub.proxy != nil && !stub.proxyBypass {
+			stub.proxy.served++
+		}
+		return 20 * time.Millisecond, stub.verifyOK
+	}
 
 	t.Cleanup(func() {
 		dnsInterfaceLister, dnsServerApplier, dnsServerRestorer = oldLister, oldApplier, oldRestorer
 		dnsTemplateSetter, dnsCacheFlusher, dnsVerifier = oldTemplates, oldFlush, oldVerifier
+		dnsNativeDoH, dnsProxyStarter, dnsPortFree = oldNative, oldStarter, oldPortFree
 
 		dnsMu.Lock()
 		dnsWanted, dnsTemplatesOn, dnsAttempted, dnsAttemptSig = false, false, false, ""
 		dnsAppliedIfaces = map[int]bool{}
 		dnsApplyFailures = 0
+		dnsMode, dnsActiveProxy = "", nil
 		dnsMu.Unlock()
 		setDNSFinding(nil)
 	})

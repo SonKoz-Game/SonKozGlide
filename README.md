@@ -34,7 +34,7 @@ yönlendirilmez, sadece bilgisayarınızdan çıkan paketlerin biçimi değişti
   çekirdek kalır.
 
 Kapsanan platformlar [`rules/rules.yaml`](rules/rules.yaml) dosyasında tanımlıdır:
-Discord, Roblox, OpenAI, Telegram, YouTube ve Meta (Instagram, WhatsApp).
+Discord, Roblox, OpenAI, Telegram, YouTube, Meta (Instagram, WhatsApp) ve VK (VK Video).
 
 ## Kullanım
 
