@@ -340,3 +340,53 @@ func applyEncryptedDNS() {
 	setDNSWanted(true)
 	ensureEncryptedDNS()
 }
+
+func TestEncryptedDNSLeavesALocalResolverAlone(t *testing.T) {
+	stub := &dnsStub{
+		ifaces:   []netInterface{{Index: 6, Alias: "Wi-Fi", DNSServers: []string{"127.0.0.1", "fd00::1"}}},
+		verifyOK: true,
+		portBusy: true,
+		win10:    true,
+	}
+	installDNSStub(t, stub)
+
+	applyEncryptedDNS()
+
+	if len(stub.applied) != 0 || stub.proxy != nil {
+		t.Fatalf("a running local resolver such as dnscrypt-proxy must keep the DNS, applied %v proxy %v", stub.applied, stub.proxy)
+	}
+	if _, err := loadDNSBackup(); err == nil {
+		t.Fatal("an untouched interface must not leave a backup behind")
+	}
+	if state, detail := dnsStepResult(); state != stepDone || detail != "local" {
+		t.Fatalf("the skip must be shown as a normal step, got %s/%s", state, detail)
+	}
+}
+
+func TestEncryptedDNSTreatsOtherLoopbackAddressesAsLocalResolvers(t *testing.T) {
+	stub := &dnsStub{
+		ifaces:   []netInterface{{Index: 6, DNSServers: []string{"127.0.2.1"}}, {Index: 9, DNSServers: []string{"192.168.1.1"}}},
+		verifyOK: true,
+	}
+	installDNSStub(t, stub)
+
+	applyEncryptedDNS()
+
+	if len(stub.applied) != 1 || len(stub.applied[0]) != 1 || stub.applied[0][0] != 9 {
+		t.Fatalf("only the interface without a local resolver may change, applied %v", stub.applied)
+	}
+}
+
+func TestEncryptedDNSStillRepairsAStoppedProxyLeftover(t *testing.T) {
+	stub := &dnsStub{
+		ifaces:   []netInterface{{Index: 6, DNSServers: []string{"127.0.0.1"}}},
+		verifyOK: true,
+	}
+	installDNSStub(t, stub)
+
+	applyEncryptedDNS()
+
+	if len(stub.applied) != 1 {
+		t.Fatalf("127.0.0.1 with nothing listening is our own leftover and must be replaced, applied %v", stub.applied)
+	}
+}

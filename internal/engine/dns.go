@@ -22,6 +22,7 @@ const (
 	dnsVerifyAttempts      = 2
 	dnsVerifySlowThreshold = 1200 * time.Millisecond
 	dnsFindingName         = "Guvenli DNS"
+	dnsLocalResolverDetail = "yerel DNS kullaniliyor, degistirilmedi"
 	dnsApplyRetryLimit     = 4
 
 	dnsModeNative = "native"
@@ -132,14 +133,31 @@ func ensureEncryptedDNS() {
 	dnsAttemptSig = interfaceSignature(ifaces)
 
 	pending := make([]netInterface, 0, len(ifaces))
+	local := 0
+	portTaken := localResolverPortCheck()
 	for _, iface := range ifaces {
-		if !dnsAppliedIfaces[iface.Index] {
-			pending = append(pending, iface)
+		if dnsAppliedIfaces[iface.Index] {
+			continue
 		}
+		if usesLocalResolver(iface, portTaken) {
+			local++
+			continue
+		}
+		pending = append(pending, iface)
+	}
+	if local > 0 {
+		appendEngineLog(fmt.Sprintf("dns: %d interface(s) use a local DNS resolver, leaving their DNS untouched", local))
 	}
 	if len(pending) == 0 {
 		if len(ifaces) == 0 {
 			appendEngineLog("dns: no active interface detected, will retry when the network changes")
+		}
+		if local > 0 && len(dnsAppliedIfaces) == 0 {
+			setDNSFinding(&TuningFinding{
+				Name:   dnsFindingName,
+				Status: tuningStatusOK,
+				Detail: dnsLocalResolverDetail,
+			})
 		}
 		return
 	}
@@ -278,6 +296,8 @@ func dnsStepResult() (string, string) {
 
 	if hasFinding {
 		switch {
+		case finding.Detail == dnsLocalResolverDetail:
+			return stepDone, "local"
 		case finding.Status == tuningStatusFixed:
 			return stepDone, "doh"
 		case finding.Status == tuningStatusLimited:
@@ -333,6 +353,33 @@ func leftoverProxyDNS(static4 string, static6 string) bool {
 		return false
 	}
 	return dnsActiveProxy != nil || dnsPortFree()
+}
+
+func localResolverPortCheck() func() bool {
+	checked, taken := false, false
+	return func() bool {
+		if !checked {
+			checked = true
+			taken = dnsActiveProxy == nil && !dnsPortFree()
+		}
+		return taken
+	}
+}
+
+func usesLocalResolver(iface netInterface, portTaken func() bool) bool {
+	for _, server := range iface.DNSServers {
+		ip := net.ParseIP(server)
+		if ip == nil || !ip.IsLoopback() {
+			continue
+		}
+		if server != loopbackDNSTargets.v4 && server != loopbackDNSTargets.v6 {
+			return true
+		}
+		if portTaken() {
+			return true
+		}
+	}
+	return false
 }
 
 func onlyProxyAddresses(csv string) bool {

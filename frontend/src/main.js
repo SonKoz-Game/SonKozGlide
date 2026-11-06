@@ -442,6 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (event.state === 'active') return { state: 'active', title: 'Güvenli DNS uygulanıyor', detail: 'DoH' };
                 if (event.detail === 'doh') return { state: 'done', title: 'Güvenli DNS etkin', detail: 'Cloudflare · Google' };
                 if (event.detail === 'slow') return { state: 'warn', title: 'Güvenli DNS yavaş', detail: 'tercihlerden kapatılabilir' };
+                if (event.detail === 'local') return { state: 'done', title: 'Kendi DNS’iniz kullanılıyor', detail: 'değiştirilmedi' };
                 if (event.detail === 'plain') return { state: 'warn', title: 'DNS şifrelenemedi', detail: 'Cloudflare · Google' };
                 if (event.detail === 'reverted') return { state: 'warn', title: 'Güvenli DNS geri alındı', detail: 'önceki DNS' };
                 if (event.detail === 'off') return { state: 'skipped', title: 'Güvenli DNS kapalı', detail: 'tercihlerden' };
@@ -765,6 +766,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 type: 'ok',
                 title: 'Güvenli DNS etkin',
                 detail: 'Alan adı sorguları şifreli olarak çözülüyor.'
+            };
+        }
+        if (lower.includes('use a local dns resolver')) {
+            return {
+                type: 'info',
+                title: 'Kendi DNS’iniz kullanılıyor',
+                detail: 'Bilgisayarınızdaki DNS uygulaması korunuyor, DNS ayarı değiştirilmedi.'
             };
         }
         if (lower.includes('reverting to the original resolvers')) {
