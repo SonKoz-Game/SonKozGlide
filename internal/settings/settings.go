@@ -13,6 +13,8 @@ type Config struct {
 	ISPProfile      string `json:"ispProfile"`
 	SafeDNS         bool   `json:"safeDns"`
 	NetworkTuning   bool   `json:"networkTuning"`
+	// AutoStart is nil until the user has chosen.
+	AutoStart *bool `json:"autoStart,omitempty"`
 }
 
 func defaults() Config {

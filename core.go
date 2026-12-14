@@ -96,7 +96,7 @@ func (c *Core) init() {
 		c.emit("service_progress", event)
 	})
 
-	go c.migrateLegacyAutoStart()
+	go c.restoreAutoStart()
 	go c.periodicUpdateCheck()
 	go updater.RemoveLeftovers()
 }
@@ -388,14 +388,12 @@ func (c *Core) GetBootReport() BootReport {
 	}
 }
 
+// GetAutoStart reports whether the logon task is registered.
 func (c *Core) GetAutoStart() bool {
-	exePath, err := currentExecutablePath()
-	if err != nil {
-		return false
-	}
-	return autoStartTaskMatches(exePath)
+	return autoStartTaskExists()
 }
 
+// SetAutoStart registers or removes the logon task and remembers the choice.
 func (c *Core) SetAutoStart(enable bool) string {
 	if enable {
 		exePath, err := currentExecutablePath()
@@ -405,33 +403,45 @@ func (c *Core) SetAutoStart(enable bool) string {
 		if err := createAutoStartTask(exePath); err != nil {
 			return "Baslangic gorevi olusturulamadi: " + err.Error()
 		}
-		_ = deleteLegacyRunEntry()
-	} else {
-		if err := deleteAutoStartTask(); err != nil {
-			return "Baslangic gorevi kaldirilamadi: " + err.Error()
-		}
-		_ = deleteLegacyRunEntry()
+	} else if err := deleteAutoStartTask(); err != nil {
+		return "Baslangic gorevi kaldirilamadi: " + err.Error()
+	}
+	_ = deleteLegacyRunEntry()
+	if err := saveAutoStartChoice(enable); err != nil {
+		return "Baslangic ayari kaydedilemedi: " + err.Error()
 	}
 	return "OK"
 }
 
-func (c *Core) migrateLegacyAutoStart() {
+// restoreAutoStart rewrites the logon task for the running executable, so a
+// moved, renamed or re-downloaded exe does not leave the task pointing nowhere.
+func (c *Core) restoreAutoStart() {
+	if !shouldRestoreAutoStart(settings.Get().AutoStart, autoStartTaskExists(), legacyRunEntryExists()) {
+		return
+	}
 	exePath, err := currentExecutablePath()
 	if err != nil {
 		return
 	}
-	if autoStartTaskMatches(exePath) {
-		if !autoStartTaskCurrent(exePath) {
-			_ = createAutoStartTask(exePath)
-		}
-		return
+	if err := createAutoStartTask(exePath); err == nil {
+		_ = deleteLegacyRunEntry()
+		_ = saveAutoStartChoice(true)
 	}
+}
 
-	if legacyRunEntryMatches(exePath) {
-		if err := createAutoStartTask(exePath); err == nil {
-			_ = deleteLegacyRunEntry()
-		}
+// shouldRestoreAutoStart trusts the stored choice; releases that stored none
+// are recognised by the entry they left behind.
+func shouldRestoreAutoStart(choice *bool, taskExists, runEntry bool) bool {
+	if choice != nil {
+		return *choice
 	}
+	return taskExists || runEntry
+}
+
+func saveAutoStartChoice(enable bool) error {
+	cfg := settings.Get()
+	cfg.AutoStart = &enable
+	return settings.Save(cfg)
 }
 
 func currentExecutablePath() (string, error) {
@@ -532,16 +542,6 @@ func currentUserSID() (string, error) {
 	return user.User.Sid.String(), nil
 }
 
-func autoStartTaskCurrent(exePath string) bool {
-	output, err := runHiddenOutput("schtasks", "/Query", "/TN", autoStartTaskName, "/XML")
-	if err != nil {
-		return false
-	}
-	return (commandReferencesExecutable(output, exePath) || commandReferencesExecutable(output, xmlEscape(exePath))) &&
-		strings.Contains(output, "<Priority>"+autoStartTaskPriority+"</Priority>") &&
-		strings.Contains(output, "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
-}
-
 func deleteAutoStartTask() error {
 	if !autoStartTaskExists() {
 		return nil
@@ -555,26 +555,15 @@ func autoStartTaskExists() bool {
 	return err == nil
 }
 
-func autoStartTaskMatches(exePath string) bool {
-	output, err := runHiddenOutput("schtasks", "/Query", "/TN", autoStartTaskName, "/FO", "LIST", "/V")
-	if err != nil {
-		return false
-	}
-	return commandReferencesExecutable(output, exePath)
-}
-
-func legacyRunEntryMatches(exePath string) bool {
+func legacyRunEntryExists() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runRegistryPath, registry.QUERY_VALUE)
 	if err != nil {
 		return false
 	}
 	defer k.Close()
 
-	value, _, err := k.GetStringValue(autoStartRegistryName)
-	if err != nil {
-		return false
-	}
-	return commandReferencesExecutable(value, exePath)
+	_, _, err = k.GetStringValue(autoStartRegistryName)
+	return err == nil
 }
 
 func deleteLegacyRunEntry() error {
@@ -584,13 +573,6 @@ func deleteLegacyRunEntry() error {
 	}
 	defer k.Close()
 	return k.DeleteValue(autoStartRegistryName)
-}
-
-func commandReferencesExecutable(command string, exePath string) bool {
-	normalizedCommand := strings.ToLower(strings.ReplaceAll(command, `"`, ""))
-	normalizedCommand = strings.ReplaceAll(normalizedCommand, "/", `\`)
-	normalizedPath := strings.ToLower(filepath.Clean(exePath))
-	return strings.Contains(normalizedCommand, normalizedPath)
 }
 
 func runHiddenOutput(name string, args ...string) (string, error) {
@@ -622,6 +604,7 @@ func (c *Core) UpdateSettings(cfg settings.Config) string {
 		previous.SafeDNS != cfg.SafeDNS ||
 		previous.NetworkTuning != cfg.NetworkTuning
 
+	cfg.AutoStart = previous.AutoStart
 	engine.SetProfile(nextProfile)
 	engine.SetSystemOptimizations(cfg.SafeDNS, cfg.NetworkTuning)
 	if err := settings.Save(cfg); err != nil {

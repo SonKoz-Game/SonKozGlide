@@ -281,6 +281,7 @@ export namespace settings {
 	    ispProfile: string;
 	    safeDns: boolean;
 	    networkTuning: boolean;
+	    autoStart?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -293,6 +294,7 @@ export namespace settings {
 	        this.ispProfile = source["ispProfile"];
 	        this.safeDns = source["safeDns"];
 	        this.networkTuning = source["networkTuning"];
+	        this.autoStart = source["autoStart"];
 	    }
 	}
 

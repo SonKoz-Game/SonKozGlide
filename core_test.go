@@ -106,9 +106,6 @@ func TestAutoStartTaskXMLRunsAtNormalPriorityWithoutLimits(t *testing.T) {
 	if task.Command != `C:\Oyun & Araç\SonKozGlide.exe` || task.User != "S-1-5-21-1-2-3-1001" {
 		t.Fatalf("got command %q user %q", task.Command, task.User)
 	}
-	if !commandReferencesExecutable(doc, xmlEscape(`C:\Oyun & Araç\SonKozGlide.exe`)) {
-		t.Fatal("an installed task must be recognised from its XML even when the path needs escaping")
-	}
 }
 
 func TestUTF16FileHasBOM(t *testing.T) {
