@@ -212,6 +212,29 @@ document.addEventListener('DOMContentLoaded', () => {
     const uninstallCancel = byId('uninstall-cancel');
     const uninstallConfirm = byId('uninstall-confirm');
 
+    const homeServices = byId('home-services');
+    const homeCheck = byId('home-check');
+    const uptime = byId('uptime');
+    let connectedAt = 0;
+
+    function renderUptime() {
+        const secs = Math.floor((Date.now() - connectedAt) / 1000);
+        uptime.textContent = [secs / 3600, (secs % 3600) / 60, secs % 60]
+            .map(n => String(Math.floor(n)).padStart(2, '0'))
+            .join(':');
+    }
+
+    // Counts from when this window first saw the connection.
+    function trackUptime(phase) {
+        const connected = phase === 'running' || phase === 'recovering';
+        if (!connected) connectedAt = 0;
+        else if (!connectedAt) connectedAt = Date.now();
+        uptime.hidden = !connected;
+        if (connected) renderUptime();
+    }
+
+    setInterval(() => { if (connectedAt && !asleep) renderUptime(); }, 1000);
+
     const statusPollMs = 5000;
     const supportPollMs = 1800;
 
@@ -236,7 +259,7 @@ document.addEventListener('DOMContentLoaded', () => {
             caption: 'Glide hattınıza en uygun bağlantı modunu ölçüyor.'
         },
         running: {
-            text: 'Bağlantı aktif',
+            text: 'Bağlı',
             caption: 'Glide bağlantınızı arka planda izliyor.'
         },
         recovering: {
@@ -497,7 +520,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (event.step === 'service' && event.state !== 'active') {
             serviceResults[event.detail] = event;
-            if (isOpen(supportViewer) && !servicesBusy) renderServices();
+            if (!servicesBusy) renderServices();
         }
 
         const copy = describeTraceEvent(event);
@@ -613,6 +636,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const copy = PHASE_TEXT[phase];
         const caption = DETAIL_TEXT[state.detail] || copy.caption;
         lastPhase = phase;
+        trackUptime(phase);
+        if (phase === 'idle') renderServices();
 
         if (phase === 'idle' && traceView() !== 'idle') {
             clearTimeout(trace.collapseTimer);
@@ -908,7 +933,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function renderHomeServices() {
+        homeServices.innerHTML = Object.keys(SERVICE_META).map(id => {
+            const result = lastPhase === 'idle' && !serviceResults.checked ? null : serviceResults[id];
+            let state = 'idle';
+            let detail = '—';
+            if (servicesBusy) {
+                state = 'busy';
+                detail = 'ölçülüyor…';
+            } else if (result) {
+                const ok = result.ok || 0;
+                state = result.count && ok === result.count ? 'ok' : ok > 0 ? 'warn' : 'error';
+                detail = ok ? (result.latency ? result.latency + ' ms' : 'erişilebilir') : 'yanıt yok';
+            }
+            return `<div class="home-row svc-${state}"><span>${escapeHTML(SERVICE_META[id].name)}</span>
+                <span class="latency">${escapeHTML(detail)}<span class="svc-dot"></span></span></div>`;
+        }).join('');
+    }
+
     function renderServices() {
+        renderHomeServices();
         servicesGrid.innerHTML = Object.keys(SERVICE_META).map(id => {
             const meta = SERVICE_META[id];
             const result = serviceResults[id];
@@ -934,23 +978,29 @@ document.addEventListener('DOMContentLoaded', () => {
         }).join('');
     }
 
-    servicesRefresh.addEventListener('click', async () => {
+    async function checkServices() {
         if (servicesBusy) return;
         servicesBusy = true;
         servicesRefresh.classList.add('is-busy');
+        homeCheck.disabled = true;
         renderServices();
         try {
             const results = await RunServiceCheck();
-            serviceResults = {};
+            serviceResults = { checked: true };
             (results || []).forEach(result => { serviceResults[result.id] = result; });
         } catch (err) {
             showMessage('Servis kontrolü yapılamadı. Lütfen tekrar deneyin.');
         } finally {
             servicesBusy = false;
             servicesRefresh.classList.remove('is-busy');
+            homeCheck.disabled = false;
             renderServices();
         }
-    });
+    }
+
+    servicesRefresh.addEventListener('click', checkServices);
+    homeCheck.addEventListener('click', checkServices);
+    renderServices();
 
     const update = { state: 'idle', version: '' };
 
@@ -1128,38 +1178,25 @@ document.addEventListener('DOMContentLoaded', () => {
         openLayer(settingsPanel);
     });
 
-    settingsClose.addEventListener('click', async () => {
-        if (settingsClose.classList.contains('is-busy')) return;
-        settingsClose.classList.add('is-busy');
+    settingsClose.addEventListener('click', closeSettings);
 
+    async function saveSettings() {
         try {
-            const cfg = {
+            const result = await UpdateSettings({
                 autoUpdate: byId('auto-update-toggle').checked,
                 autoStartBypass: byId('auto-start-bypass-toggle').checked,
                 ispProfile: byId('isp-select').value,
                 safeDns: byId('safe-dns-toggle').checked,
                 networkTuning: byId('network-tuning-toggle').checked,
-            };
-            const settingsResult = await UpdateSettings(cfg);
-            if (settingsResult !== 'OK') {
-                showMessage(normalizeError(settingsResult));
-                return;
-            }
-
-            const autoStartResult = await SetAutoStart(byId('auto-start-toggle').checked);
-            if (autoStartResult !== 'OK') {
-                showMessage('Başlangıç ayarı kaydedilemedi. Lütfen uygulamayı yönetici olarak çalıştırıp tekrar deneyin.');
-                return;
-            }
-
-            closeSettings();
-            showMessage('Ayarlar kaydedildi.', 'notice');
+            });
+            if (result !== 'OK') showMessage(normalizeError(result));
         } catch (err) {
             showMessage('Ayarlar kaydedilemedi. Lütfen tekrar deneyin.');
-        } finally {
-            settingsClose.classList.remove('is-busy');
         }
-    });
+    }
+
+    ['auto-update-toggle', 'auto-start-bypass-toggle', 'isp-select', 'safe-dns-toggle', 'network-tuning-toggle']
+        .forEach(id => byId(id).addEventListener('change', saveSettings));
 
     function openUninstall() {
         closeSettings();
@@ -1174,6 +1211,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     uninstallBtn.addEventListener('click', openUninstall);
+
+    byId('auto-start-toggle').addEventListener('change', async (event) => {
+        const toggle = event.target;
+        try {
+            if (await SetAutoStart(toggle.checked) === 'OK') return;
+        } catch (err) { /* reported below */ }
+        toggle.checked = !toggle.checked;
+        showMessage('Başlangıç ayarı kaydedilemedi.');
+    });
     uninstallCancel.addEventListener('click', () => {
         closeUninstall();
         settingsBtn.focus();

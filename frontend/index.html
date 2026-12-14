@@ -9,10 +9,6 @@
 </head>
 
 <body data-wails-drag data-conn="off" class="booting splash">
-    <div class="aesthetic-bg">
-        <div class="grid-overlay"></div>
-    </div>
-
     <div class="boot" id="boot" role="status" aria-live="polite" aria-label="Glide hazırlanıyor">
         <div class="boot-inner">
             <div class="boot-mark" aria-hidden="true">
@@ -35,107 +31,111 @@
 
     <div id="app" data-wails-no-drag>
         <div class="header">
-            <div class="logo">SonKoz <span>Glide</span></div>
-
-            <div class="header-icons">
-                <span class="version-badge" id="version-badge"></span>
-                <button type="button" class="icon-btn support-btn" id="support-btn" title="Bağlantı bilgileri" aria-label="Bağlantı bilgileri"></button>
-                <button type="button" class="icon-btn settings-icon" id="settings-btn" title="Tercihler" aria-label="Tercihler" aria-expanded="false"></button>
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <div class="logo">SonKoz <span>Glide</span></div>
             </div>
+            <button type="button" class="icon-btn settings-icon" id="settings-btn" title="Ayarlar" aria-label="Ayarlar" aria-expanded="false"></button>
         </div>
 
         <div class="settings-panel layer" id="settings-panel" hidden>
-            <div class="settings-title">Tercihler</div>
-            <div class="setting-item">
-                <label for="isp-select">
-                    <span>Bağlantı modu</span>
-                    <small>Glide hattınızı ölçüp en iyisini seçer</small>
-                </label>
-                <select id="isp-select">
-                    <option value="auto">Akıllı seçim</option>
-                    <option value="turktelekom">Türk Telekom</option>
-                    <option value="vodafone">Vodafone TR</option>
-                    <option value="superonline">Superonline</option>
-                    <option value="generic">Diğer sağlayıcı</option>
-                </select>
+            <div class="settings-head">
+                <button type="button" class="icon-btn fa-arrow-left" id="settings-close" aria-label="Geri"></button>
+                <div class="settings-title">Ayarlar</div>
             </div>
-            <div class="setting-item">
-                <label for="auto-start-toggle">
-                    <span>Bilgisayar açılınca çalışsın</span>
-                    <small>Glide arka planda hazır olur</small>
-                </label>
-                <label class="small-toggle">
-                    <input type="checkbox" id="auto-start-toggle">
-                    <span class="small-slider"></span>
-                </label>
+            <div class="settings-group">Açılış</div>
+            <div class="settings-card">
+                <div class="setting-item">
+                    <label for="auto-start-toggle">
+                        <span>Windows ile başlat</span>
+                        <small>Bilgisayar açılınca Glide arka planda çalışır</small>
+                    </label>
+                    <label class="small-toggle">
+                        <input type="checkbox" id="auto-start-toggle">
+                        <span class="small-slider"></span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label for="auto-start-bypass-toggle">
+                        <span>Otomatik bağlan</span>
+                        <small>Uygulama açılır açılmaz bağlantıyı kurar</small>
+                    </label>
+                    <label class="small-toggle">
+                        <input type="checkbox" id="auto-start-bypass-toggle">
+                        <span class="small-slider"></span>
+                    </label>
+                </div>
             </div>
-            <div class="setting-item">
-                <label for="auto-start-bypass-toggle">
-                    <span>Bağlantıyı otomatik aç</span>
-                    <small>Uygulama açıldığında etkinleşir</small>
-                </label>
-                <label class="small-toggle">
-                    <input type="checkbox" id="auto-start-bypass-toggle">
-                    <span class="small-slider"></span>
-                </label>
+            <div class="settings-group">Bağlantı</div>
+            <div class="settings-card">
+                <div class="setting-item">
+                    <label for="safe-dns-toggle">
+                        <span>Güvenli DNS</span>
+                        <small>Görseller ve dosya yüklemeleri için önerilir</small>
+                    </label>
+                    <label class="small-toggle">
+                        <input type="checkbox" id="safe-dns-toggle">
+                        <span class="small-slider"></span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label for="network-tuning-toggle">
+                        <span>Ağ iyileştirme</span>
+                        <small>Paket boyutu ve TCP penceresini düzeltir</small>
+                    </label>
+                    <label class="small-toggle">
+                        <input type="checkbox" id="network-tuning-toggle">
+                        <span class="small-slider"></span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label for="isp-select">
+                        <span>İnternet sağlayıcı</span>
+                        <small>Otomatikte hattınız ölçülür</small>
+                    </label>
+                    <select id="isp-select">
+                        <option value="auto">Otomatik</option>
+                        <option value="turktelekom">Türk Telekom</option>
+                        <option value="vodafone">Vodafone TR</option>
+                        <option value="superonline">Superonline</option>
+                        <option value="generic">Diğer sağlayıcı</option>
+                    </select>
+                </div>
             </div>
-            <div class="setting-item">
-                <label for="safe-dns-toggle">
-                    <span>Güvenli DNS kullan</span>
-                    <small>Görseller ve dosya yüklemeleri için önerilir</small>
-                </label>
-                <label class="small-toggle">
-                    <input type="checkbox" id="safe-dns-toggle">
-                    <span class="small-slider"></span>
-                </label>
+            <div class="settings-group">Uygulama</div>
+            <div class="settings-card">
+                <div class="setting-item">
+                    <label for="auto-update-toggle">
+                        <span>Güncelleme bildirimi</span>
+                        <small>Yeni sürüm siz onaylayınca yüklenir</small>
+                    </label>
+                    <label class="small-toggle">
+                        <input type="checkbox" id="auto-update-toggle">
+                        <span class="small-slider"></span>
+                    </label>
+                </div>
             </div>
-            <div class="setting-item">
-                <label for="network-tuning-toggle">
-                    <span>Bağlantı ayarlarını iyileştir</span>
-                    <small>Paket boyutu ve TCP penceresini düzeltir</small>
-                </label>
-                <label class="small-toggle">
-                    <input type="checkbox" id="network-tuning-toggle">
-                    <span class="small-slider"></span>
-                </label>
-            </div>
-            <div class="setting-item">
-                <label for="auto-update-toggle">
-                    <span>Güncelleme bildirimi göster</span>
-                    <small>Yeni sürüm varsa siz onaylayınca yüklenir</small>
-                </label>
-                <label class="small-toggle">
-                    <input type="checkbox" id="auto-update-toggle">
-                    <span class="small-slider"></span>
-                </label>
-            </div>
-            <button type="button" class="settings-close" id="settings-close">
-                <span class="btn-label">Ayarları kaydet</span>
-                <span class="btn-spinner" aria-hidden="true"></span>
-            </button>
             <button type="button" class="settings-uninstall" id="uninstall-btn">
                 <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
-                <span>Glide'ı bilgisayardan kaldır</span>
+                <span>Uygulamayı kaldır</span>
             </button>
         </div>
 
         <div class="main-content">
-            <div class="status-indicator" id="status-indicator" data-phase="idle">
-                <span class="dot-indicator"></span>
-                <span id="status-text" class="swap-text">Bağlantı kapalı</span>
-            </div>
-            <p class="status-caption swap-text" id="status-caption">Hazır olduğunda tek dokunuşla başlatabilirsiniz.</p>
-
             <button type="button" id="power-btn" class="power" role="switch" aria-checked="false"
                 aria-label="Bağlantıyı aç veya kapat" data-state="off">
-                <span class="ambient-glow" aria-hidden="true"></span>
-                <span class="power-track"></span>
-                <svg class="power-ring" viewBox="0 0 84 84" aria-hidden="true">
-                    <circle class="power-ring-base" cx="42" cy="42" r="39" pathLength="100"></circle>
-                    <circle class="power-ring-arc" cx="42" cy="42" r="39" pathLength="100"></circle>
+                <svg class="power-ring" viewBox="0 0 124 124" aria-hidden="true">
+                    <circle class="power-ring-base" cx="62" cy="62" r="60" pathLength="100"></circle>
+                    <circle class="power-ring-arc" cx="62" cy="62" r="60" pathLength="100"></circle>
                 </svg>
                 <span class="power-knob"></span>
             </button>
+
+            <div class="status-indicator" id="status-indicator" data-phase="idle">
+                <span id="status-text" class="swap-text">Bağlantı kapalı</span>
+            </div>
+            <p class="status-caption swap-text" id="status-caption">Hazır olduğunda tek dokunuşla başlatabilirsiniz.</p>
+            <div class="uptime" id="uptime" hidden></div>
 
             <div class="trace" id="trace" data-view="idle">
                 <p class="description trace-idle">Oyun, sohbet ve medya siteleri için daha stabil bağlantı</p>
@@ -147,10 +147,20 @@
                 </button>
             </div>
 
+            <div class="home-card">
+                <div id="home-services"></div>
+                <button type="button" class="home-check" id="home-check">Kontrol et</button>
+            </div>
+
             <button type="button" id="update-card" class="update-action-btn" hidden>
                 <span class="update-fill" aria-hidden="true"></span>
                 <span class="update-label" id="update-label" aria-live="polite">Yeni sürüm hazır · Güncelle</span>
             </button>
+        </div>
+
+        <div class="footer">
+            <button type="button" class="icon-btn support-btn" id="support-btn" aria-label="Bağlantı bilgileri"><span>Bağlantı bilgileri</span></button>
+            <span class="version-badge" id="version-badge"></span>
         </div>
 
         <div id="error-card" class="error-card layer" role="status" aria-live="polite" hidden>
