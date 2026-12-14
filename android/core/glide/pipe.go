@@ -1,45 +1,32 @@
 package glide
 
 import (
-	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/SonKoz-Game/SonKozGlide/android/core/internal/relay"
 )
 
 const (
 	dialTimeout   = 8 * time.Second
 	firstReadWait = 2 * time.Second
-	idleTimeout   = 120 * time.Second
-	udpIdle       = 60 * time.Second
-	maxFirst      = 16 * 1024
 )
 
-func (t *Tunnel) pipeTCP(local net.Conn, dst netip.Addr, port int) {
-	defer local.Close()
-
-	remote := t.dialAddr(dst, port)
-	if remote == nil {
-		return
-	}
-	defer remote.Close()
-
+func (t *Tunnel) pipeTCP(local, remote net.Conn, port int) {
+	defer t.conns.Track(remote)()
 	if port == 443 {
 		t.startHTTPS(local, remote)
 	}
-	pump(local, remote)
+	relay.Pipe(local, remote, relay.TCPIdle)
 }
 
 func (t *Tunnel) startHTTPS(local, remote net.Conn) {
-	local.SetReadDeadline(time.Now().Add(firstReadWait))
-	first := make([]byte, maxFirst)
-	n, _ := local.Read(first)
-	local.SetReadDeadline(time.Time{})
-	if n <= 0 {
+	first := relay.ReadHello(local, firstReadWait)
+	if len(first) == 0 {
 		return
 	}
-	first = first[:n]
 
 	host, _ := sniHost(first)
 	if host != "" && t.rules.match(host) {
@@ -81,73 +68,11 @@ func (t *Tunnel) dial(ips []net.IP, port int) net.Conn {
 }
 
 func (t *Tunnel) relayUDP(local net.Conn, dst netip.AddrPort) {
-	defer local.Close()
 	remote, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(dst))
 	if err != nil {
+		local.Close()
 		return
 	}
-	defer remote.Close()
-
-	done := make(chan struct{}, 2)
-	go func() { copyUDP(remote, local); done <- struct{}{} }()
-	go func() { copyUDP(local, remote); done <- struct{}{} }()
-	<-done
-	local.Close()
-	remote.Close()
-	<-done
-}
-
-func copyUDP(dst, src net.Conn) {
-	buf := make([]byte, 64*1024)
-	for {
-		src.SetReadDeadline(time.Now().Add(udpIdle))
-		n, err := src.Read(buf)
-		if n > 0 {
-			dst.SetWriteDeadline(time.Now().Add(udpIdle))
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func pump(a, b net.Conn) {
-	done := make(chan struct{}, 2)
-	go func() {
-		copyIdle(b, a)
-		done <- struct{}{}
-	}()
-	go func() {
-		copyIdle(a, b)
-		done <- struct{}{}
-	}()
-	<-done
-	a.Close()
-	b.Close()
-	<-done
-}
-
-func copyIdle(dst, src net.Conn) {
-	buf := make([]byte, 32*1024)
-	for {
-		src.SetReadDeadline(time.Now().Add(idleTimeout))
-		n, err := src.Read(buf)
-		if n > 0 {
-			dst.SetWriteDeadline(time.Now().Add(idleTimeout))
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				if tcp, ok := dst.(*net.TCPConn); ok {
-					tcp.CloseWrite()
-				}
-			}
-			return
-		}
-	}
+	defer t.conns.Track(remote)()
+	relay.Pipe(local, remote, relay.UDPIdle)
 }

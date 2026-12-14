@@ -38,6 +38,10 @@ func (c *desyncConn) Write(b []byte) (int, error) {
 }
 
 func (t *Tunnel) verify() {
+	if !t.verifying.CompareAndSwap(false, true) {
+		return
+	}
+	defer t.verifying.Store(false)
 	for round := 0; round < verifyRetries; round++ {
 		if t.stopped.Load() {
 			return

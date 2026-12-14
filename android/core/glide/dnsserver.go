@@ -21,7 +21,23 @@ func (t *Tunnel) handleDNS(ctx context.Context, query []byte) []byte {
 	if err != nil {
 		return servFail(query)
 	}
+	t.learnAddresses(reply)
 	return reply
+}
+
+// learnAddresses remembers where listed services live.
+func (t *Tunnel) learnAddresses(reply []byte) {
+	var parser dnsmessage.Parser
+	if _, err := parser.Start(reply); err != nil {
+		return
+	}
+	question, err := parser.Question()
+	if err != nil || !t.rules.match(question.Name.String()) {
+		return
+	}
+	for _, ip := range parseAnswers(reply) {
+		t.quicBlocked.Add(ip)
+	}
 }
 
 func (t *Tunnel) serveDNSUDP(conn *gonet.UDPConn) {

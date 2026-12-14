@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/SonKoz-Game/SonKozGlide/android/core/internal/relay"
 )
 
 type Logger interface {
@@ -35,6 +37,10 @@ type Tunnel struct {
 	served   atomic.Uint64
 	stopped  atomic.Bool
 	mu       sync.Mutex
+
+	conns       relay.Conns
+	quicBlocked relay.AddrSet
+	verifying   atomic.Bool
 }
 
 func defaultOptions() *Options {
@@ -114,8 +120,22 @@ func (t *Tunnel) Stop() {
 	if t.stack != nil {
 		t.stack.close()
 	}
+	t.conns.Reset()
 	t.resolver.close()
 	t.logf("tunel kapandi")
+}
+
+// NetworkChanged drops every connection made over the previous network, so
+// apps reconnect at once instead of waiting on a dead one, and checks the
+// strategy again because the new network may filter differently.
+func (t *Tunnel) NetworkChanged() {
+	if t.stopped.Load() {
+		return
+	}
+	dropped := t.conns.Reset()
+	t.resolver.close()
+	t.logf("ag degisti, %d baglanti yenilendi", dropped)
+	go t.verify()
 }
 
 func (t *Tunnel) Status() string {

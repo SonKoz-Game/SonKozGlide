@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.HandlerThread
@@ -22,6 +25,8 @@ class GlideVpnService : VpnService() {
     @Volatile private var tunnel: Tunnel? = null
     private val worker = HandlerThread("glide-lifecycle").apply { start() }
     private val lifecycle by lazy { android.os.Handler(worker.looper) }
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var network: Network? = null
 
     companion object {
         const val ACTION_START = "com.sonkoz.glide.START"
@@ -34,6 +39,22 @@ class GlideVpnService : VpnService() {
         private const val ADDR_V4 = "10.111.0.1"
         private const val ADDR_V6 = "fd00:5100:6b6f::1"
         private const val MTU = 1500
+
+        // Only these go through the tunnel; everything else stays direct and
+        // at full speed. Keep in step with <queries> in the manifest.
+        private val TUNNELLED_APPS = listOf(
+            "com.discord",
+            "com.roblox.client",
+            "com.vkontakte.android",
+            "com.android.chrome",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.opera.browser",
+            "com.opera.gx",
+            "com.brave.browser",
+            "com.mi.globalbrowser",
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,10 +87,10 @@ class GlideVpnService : VpnService() {
                 .addRoute("::", 0)
                 .addDnsServer(DNS_V4)
                 .addDnsServer(DNS_V6)
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Exception) {
-            }
+            selectApps(builder)
+            // A VPN counts as metered unless told otherwise, which makes apps
+            // hold back background sync and downloads.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
             val pfd = builder.establish() ?: throw IllegalStateException("tun yok")
             tun = pfd
 
@@ -87,6 +108,7 @@ class GlideVpnService : VpnService() {
             GlideState.setStrategy(tunnel?.activeStrategy() ?: "")
             GlideState.setPhase(Phase.ACIK)
             updateNotification(Phase.ACIK)
+            watchNetwork()
         } catch (e: Exception) {
             GlideState.setDetail(e.message ?: "hata")
             tunnel = null
@@ -97,7 +119,46 @@ class GlideVpnService : VpnService() {
         }
     }
 
+    private fun selectApps(builder: Builder) {
+        var added = 0
+        for (app in TUNNELLED_APPS) {
+            try {
+                builder.addAllowedApplication(app)
+                added++
+            } catch (_: PackageManager.NameNotFoundException) {
+            }
+        }
+        // None installed: tunnel everything except this app. The two lists
+        // cannot be mixed, and an allow list already leaves this app out.
+        if (added == 0) builder.addDisallowedApplication(packageName)
+    }
+
+    // This app is outside the tunnel, so its default network is the real one.
+    private fun watchNetwork() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(available: Network) {
+                val previous = network
+                network = available
+                if (previous != null && previous != available) tunnel?.networkChanged()
+            }
+        }
+        val manager = getSystemService(ConnectivityManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.registerDefaultNetworkCallback(callback, lifecycle)
+        } else {
+            manager.registerDefaultNetworkCallback(callback)
+        }
+        networkCallback = callback
+    }
+
+    private fun unwatchNetwork() {
+        networkCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        networkCallback = null
+        network = null
+    }
+
     private fun stop() {
+        unwatchNetwork()
         if (tunnel == null && tun == null) {
             GlideState.setPhase(Phase.KAPALI)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -130,6 +191,7 @@ class GlideVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unwatchNetwork()
         val t = tunnel
         tunnel = null
         t?.stop()

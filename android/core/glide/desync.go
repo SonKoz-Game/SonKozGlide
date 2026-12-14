@@ -5,8 +5,8 @@ package glide
 import (
 	"errors"
 	"net"
-	"unsafe"
 
+	"github.com/SonKoz-Game/SonKozGlide/android/core/internal/relay"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,10 +24,8 @@ func writeDesynced(remote net.Conn, first []byte, s strategy) error {
 	switch s.Mode {
 	case modeSplit:
 		return writeSplit(remote, first, pos)
-	case modeFakeTTL:
-		return writeFake(remote, first, pos, s, false)
-	case modeFakeSplit:
-		return writeFake(remote, first, pos, s, true)
+	case modeFakeTTL, modeFakeSplit:
+		return writeExpiring(remote, first, pos, s)
 	default:
 		_, err := remote.Write(first)
 		return err
@@ -42,7 +40,7 @@ func writeSplit(remote net.Conn, first []byte, pos int) error {
 	return err
 }
 
-func writeFake(remote net.Conn, first []byte, pos int, s strategy, split bool) error {
+func writeExpiring(remote net.Conn, first []byte, pos int, s strategy) error {
 	tcp, ok := remote.(*net.TCPConn)
 	if !ok {
 		return errors.New("tcp degil")
@@ -52,62 +50,58 @@ func writeFake(remote net.Conn, first []byte, pos int, s strategy, split bool) e
 		return err
 	}
 	isV6 := remoteIsV6(tcp)
-	fake := make([]byte, pos)
-	copy(fake, first[:pos])
-
-	var ctrlErr error
-	err = raw.Control(func(fd uintptr) {
-		sfd := int(fd)
-		if setHopLimit(sfd, isV6, s.TTL) != nil {
-			ctrlErr = errors.New("ttl ayarlanamadi")
-			return
+	return relay.AfterDoomed(tcp, first, pos, func(head []byte) (int, error) {
+		sent := 0
+		var sendErr error
+		if err := raw.Control(func(fd uintptr) {
+			if sendErr = setHopLimit(int(fd), isV6, s.TTL); sendErr != nil {
+				return
+			}
+			sent, sendErr = splicePage(int(fd), head)
+			setHopLimit(int(fd), isV6, defaultHopLimit)
+		}); err != nil {
+			return 0, err
 		}
-		if spliceGift(sfd, fake) != nil {
-			ctrlErr = errors.New("splice basarisiz")
-		}
-		copy(fake, first[:pos])
-		setHopLimit(sfd, isV6, defaultHopLimit)
+		return sent, sendErr
 	})
-	if err != nil {
-		return err
-	}
-	if ctrlErr != nil {
-		return ctrlErr
-	}
-	if split {
-		return writeSplit(tcp, first, pos)
-	}
-	_, werr := tcp.Write(first)
-	return werr
 }
 
-func spliceGift(sock int, data []byte) error {
+// splicePage queues data from a page of its own. The kernel reads that page
+// again when it retransmits, so it must not be Go memory that gets reused;
+// unmapping it leaves the kernel's reference intact.
+func splicePage(sock int, data []byte) (int, error) {
+	page, err := unix.Mmap(-1, 0, len(data), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Munmap(page)
+	copy(page, data)
+
 	fds := make([]int, 2)
 	if err := unix.Pipe2(fds, unix.O_CLOEXEC); err != nil {
-		return err
+		return 0, err
 	}
 	defer unix.Close(fds[0])
 	defer unix.Close(fds[1])
 
-	var iov unix.Iovec
-	iov.Base = &data[0]
-	iov.SetLen(len(data))
-	n, _, errno := unix.Syscall6(unix.SYS_VMSPLICE, uintptr(fds[1]), uintptr(unsafe.Pointer(&iov)), 1, unix.SPLICE_F_GIFT, 0, 0)
-	if errno != 0 {
-		return errno
+	iov := unix.Iovec{Base: &page[0]}
+	iov.SetLen(len(page))
+	queued, err := unix.Vmsplice(fds[1], []unix.Iovec{iov}, unix.SPLICE_F_GIFT)
+	if err != nil {
+		return 0, err
 	}
-	remaining := int(n)
-	for remaining > 0 {
-		moved, err := unix.Splice(fds[0], nil, sock, nil, remaining, unix.SPLICE_F_MOVE)
+	sent := 0
+	for sent < queued {
+		moved, err := unix.Splice(fds[0], nil, sock, nil, queued-sent, unix.SPLICE_F_MOVE)
 		if err != nil {
-			return err
+			return sent, err
 		}
 		if moved <= 0 {
 			break
 		}
-		remaining -= int(moved)
+		sent += int(moved)
 	}
-	return nil
+	return sent, nil
 }
 
 func setHopLimit(fd int, isV6 bool, ttl int) error {

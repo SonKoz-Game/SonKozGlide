@@ -2,6 +2,7 @@ package glide
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"syscall"
 	"time"
@@ -99,9 +100,23 @@ func (t *Tunnel) handleTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 
+	// Dial before answering the app. Accepting first made an unreachable
+	// address (IPv6 on an IPv4 network) look connected, so the app never
+	// fell back to another one.
+	var remote net.Conn
+	if !t.isDNS(dst) {
+		if remote = t.dialAddr(dst, port); remote == nil {
+			r.Complete(true)
+			return
+		}
+	}
+
 	var wq waiter.Queue
 	epx, tcpErr := r.CreateEndpoint(&wq)
 	if tcpErr != nil {
+		if remote != nil {
+			remote.Close()
+		}
 		r.Complete(true)
 		return
 	}
@@ -113,7 +128,7 @@ func (t *Tunnel) handleTCP(r *tcp.ForwarderRequest) {
 		go t.serveDNSTCP(local)
 		return
 	}
-	go t.pipeTCP(local, dst, port)
+	go t.pipeTCP(local, remote, port)
 }
 
 func (t *Tunnel) handleUDP(r *udp.ForwarderRequest) bool {
@@ -124,6 +139,12 @@ func (t *Tunnel) handleUDP(r *udp.ForwarderRequest) bool {
 	}
 	dst = dst.Unmap()
 	port := int(id.LocalPort)
+
+	// HTTP/3 carries the server name where it cannot be desynced. Refusing it
+	// for listed services makes the app fall back to TCP at once.
+	if port == 443 && t.quicBlocked.Has(dst) {
+		return false
+	}
 
 	var wq waiter.Queue
 	epx, tcpErr := r.CreateEndpoint(&wq)
