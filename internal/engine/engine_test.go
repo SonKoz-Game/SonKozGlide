@@ -19,7 +19,7 @@ func TestBuildArgsIncludesQuicStrategy(t *testing.T) {
 
 	for _, want := range []string{
 		"--wf-tcp=443",
-		"--wf-udp=443",
+		"--wf-udp=443,19294-19344,50000-50100",
 		"--filter-tcp=443",
 		"--new",
 		"--filter-udp=443",
@@ -502,4 +502,22 @@ func readAdaptiveStateForTest() adaptiveState {
 func useTempTargetDir(t *testing.T) {
 	t.Helper()
 	t.Setenv("PROGRAMDATA", t.TempDir())
+}
+
+// Discord voice runs over UDP outside port 443. Without its own profile the
+// client connects to signaling and then stays at NO_ROUTE.
+func TestEveryStrategyHandlesDiscordVoice(t *testing.T) {
+	for _, s := range strategyCatalog {
+		joined := "\x00" + strings.Join(buildArgs(s), "\x00") + "\x00"
+		for _, want := range []string{
+			"--wf-udp=443,19294-19344,50000-50100",
+			"--filter-udp=19294-19344,50000-50100",
+			"--filter-l7=discord,stun",
+			"--dpi-desync-repeats=6",
+		} {
+			if !strings.Contains(joined, "\x00"+want+"\x00") {
+				t.Fatalf("strategy %q missing %q", s.ID, want)
+			}
+		}
+	}
 }

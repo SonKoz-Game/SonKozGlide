@@ -97,12 +97,28 @@ func preferredStrategy(profile ISPProfile) string {
 func buildArgs(s Strategy) []string {
 	args := []string{
 		"--wf-tcp=443",
-		"--wf-udp=443",
+		"--wf-udp=443," + discordVoicePorts,
 		"--filter-tcp=443",
 		"--hostlist=list.txt",
 	}
 	args = append(args, s.TCP...)
-	return append(args, quicArgs(s.QuicTTL)...)
+	args = append(args, quicArgs(s.QuicTTL)...)
+	return append(args, discordVoiceArgs()...)
+}
+
+// discordVoicePorts are the UDP ports Discord voice servers listen on.
+const discordVoicePorts = "19294-19344,50000-50100"
+
+// discordVoiceArgs sends fakes ahead of Discord's IP discovery and STUN
+// packets. Voice servers are reached by IP address, so no hostlist applies.
+func discordVoiceArgs() []string {
+	return []string{
+		"--new",
+		"--filter-udp=" + discordVoicePorts,
+		"--filter-l7=discord,stun",
+		"--dpi-desync=fake",
+		"--dpi-desync-repeats=6",
+	}
 }
 
 func quicArgs(ttl string) []string {
