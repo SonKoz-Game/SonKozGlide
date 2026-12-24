@@ -20,15 +20,15 @@ func countTrims(t *testing.T) *atomic.Int32 {
 	return &trims
 }
 
-func TestIdleTrimWaitsUntilTheWindowIsGone(t *testing.T) {
+func TestIdleTrimRunsOnceAfterTheWindowOpensAndCloses(t *testing.T) {
 	trims := countTrims(t)
 	c := NewCore(embeddedFiles, nil)
 
 	c.ui = &uiProcess{}
 	c.trimWhenIdle()
 	time.Sleep(80 * time.Millisecond)
-	if n := trims.Load(); n != 0 {
-		t.Fatalf("trimmed %d times while the window was open", n)
+	if n := trims.Load(); n != 1 {
+		t.Fatalf("trimmed %d times while the window was open, want 1", n)
 	}
 
 	c.uiMu.Lock()
@@ -36,8 +36,8 @@ func TestIdleTrimWaitsUntilTheWindowIsGone(t *testing.T) {
 	c.uiMu.Unlock()
 	c.trimWhenIdle()
 	time.Sleep(80 * time.Millisecond)
-	if n := trims.Load(); n != 1 {
-		t.Fatalf("trimmed %d times after the window closed, want 1", n)
+	if n := trims.Load(); n != 2 {
+		t.Fatalf("trimmed %d times after the window closed, want 2", n)
 	}
 }
 

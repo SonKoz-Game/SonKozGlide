@@ -127,6 +127,7 @@ func (c *Core) showUI() {
 		return
 	}
 	c.ui = ui
+	c.scheduleTrimLocked()
 	go c.serveUI(ui)
 }
 
@@ -179,6 +180,9 @@ func (c *Core) trimWhenIdle() {
 	c.scheduleTrimLocked()
 }
 
+// scheduleTrimLocked trims once, a while after the window opened or closed.
+// Starting the window makes Defender read a new executable in full, which
+// leaves 32 MB in memory that Go reserves but never uses.
 func (c *Core) scheduleTrimLocked() {
 	if c.trimTimer != nil {
 		c.trimTimer.Stop()
@@ -187,7 +191,7 @@ func (c *Core) scheduleTrimLocked() {
 	gen := c.trimGen
 	c.trimTimer = time.AfterFunc(idleTrimDelay, func() {
 		c.uiMu.Lock()
-		idle := gen == c.trimGen && c.ui == nil && !c.quitting
+		idle := gen == c.trimGen && !c.quitting
 		c.uiMu.Unlock()
 		if idle {
 			trimFn()

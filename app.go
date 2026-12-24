@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/SonKoz-Game/SonKozGlide/internal/engine"
 	"github.com/SonKoz-Game/SonKozGlide/internal/settings"
@@ -37,6 +38,7 @@ func (a *App) startup(ctx context.Context) {
 		runtime.Quit(ctx)
 		return
 	}
+	time.AfterFunc(idleTrimDelay, trimFn)
 	go watchMinimize(func(minimized bool) {
 		runtime.EventsEmit(ctx, uiVisibilityEvent, !minimized)
 	})
