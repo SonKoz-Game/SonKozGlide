@@ -42,21 +42,44 @@ func newResolver(upstreams []string, logger Logger) *resolver {
 		upstreams: upstreams,
 		logger:    logger,
 		cache:     make(map[string]cacheEntry),
-		client: &http.Client{
-			Transport: &http.Transport{
-				Proxy:               nil,
-				DialContext:         (&net.Dialer{Timeout: dohDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
-				TLSHandshakeTimeout: dohDialTimeout,
-				ForceAttemptHTTP2:   true,
-				MaxIdleConnsPerHost: 4,
-				IdleConnTimeout:     90 * time.Second,
-			},
+		client:    newDoHClient(),
+	}
+}
+
+func newDoHClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         (&net.Dialer{Timeout: dohDialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout: dohDialTimeout,
+			ForceAttemptHTTP2:   true,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     90 * time.Second,
+			// Notice a dead connection instead of failing queries on it.
+			HTTP2: &http.HTTP2Config{SendPingTimeout: 5 * time.Second, PingTimeout: 2 * time.Second},
 		},
 	}
 }
 
+func (r *resolver) http() *http.Client {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.client
+}
+
 func (r *resolver) close() {
-	r.client.CloseIdleConnections()
+	r.http().CloseIdleConnections()
+}
+
+// reset leaves the old connections behind. Those with a query in progress
+// would otherwise be used again although their network is gone.
+func (r *resolver) reset() {
+	r.mu.Lock()
+	old := r.client
+	r.client = newDoHClient()
+	clear(r.cache)
+	r.mu.Unlock()
+	old.CloseIdleConnections()
 }
 
 func (r *resolver) exchange(ctx context.Context, query []byte) ([]byte, error) {
@@ -116,7 +139,7 @@ func (r *resolver) post(ctx context.Context, endpoint string, query []byte) ([]b
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
 
-	resp, err := r.client.Do(req)
+	resp, err := r.http().Do(req)
 	if err != nil {
 		return nil, err
 	}

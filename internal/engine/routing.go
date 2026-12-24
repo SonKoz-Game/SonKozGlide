@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/SonKoz-Game/SonKozGlide/internal/router"
@@ -16,14 +15,11 @@ func ApplyRuleset(rulesYAML []byte) error {
 		return err
 	}
 
-	listPath := filepath.Join(getTargetDir(), "list.txt")
-	if err := router.WriteHostlist(listPath, rs); err != nil {
-		appendEngineLog("routing: hostlist yazilamadi: " + err.Error())
-		return fmt.Errorf("hostlist yazilamadi: %w", err)
-	}
+	hosts := rs.HostlistProjection()
+	setCaptureHosts(hosts)
 
-	recordRulesetStats(rs.Version, rs.Counts.Domains, rs.PlatformNames, len(rs.HostlistProjection()), time.Since(started))
-	appendEngineLog(fmt.Sprintf("routing: hostlist regenerated version=%s domains=%d keywords=%d cidr=%d",
+	recordRulesetStats(rs.Version, rs.Counts.Domains, rs.PlatformNames, len(hosts), time.Since(started))
+	appendEngineLog(fmt.Sprintf("routing: hostlist loaded version=%s domains=%d keywords=%d cidr=%d",
 		rs.Version, rs.Counts.Domains, rs.Counts.Keywords, rs.Counts.CIDRs))
 	return nil
 }

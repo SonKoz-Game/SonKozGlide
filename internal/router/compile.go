@@ -3,8 +3,6 @@ package router
 import (
 	"fmt"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -134,15 +132,6 @@ func (rs *RuleSet) HostlistProjection() []string {
 	return kept
 }
 
-func WriteHostlist(path string, rs *RuleSet) error {
-	lines := rs.HostlistProjection()
-	content := strings.Join(lines, "\n")
-	if content != "" {
-		content += "\n"
-	}
-	return writeFileAtomic(path, []byte(content))
-}
-
 func coveredByParent(domain string, parents []string) bool {
 	for _, p := range parents {
 		if domain == p || strings.HasSuffix(domain, "."+p) {
@@ -158,20 +147,4 @@ func reverse(in []string) []string {
 		out[i] = in[len(in)-1-i]
 	}
 	return out
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

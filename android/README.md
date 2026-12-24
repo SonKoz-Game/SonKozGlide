@@ -1,17 +1,19 @@
 # SonKoz Glide — Android
 
-Root gerektirmeden, yerel bir `VpnService` tüneli ile Türk ISS'lerinde Discord ve
-Roblox engellerini aşan Android istemcisi.
+Root gerektirmeden, yerel bir `VpnService` tüneli ile Türk ISS'lerinde Discord,
+Roblox ve erişim engeli olan diğer `https` sitelerini açan Android istemcisi.
 
 ## Nasıl çalışır
 
 - `android/core` — gomobile ile AAR'a derlenen Go çekirdeği.
   - Şifreli DNS (DoH, RFC 8484) ile isim çözümü; düz UDP DNS kullanılmaz.
-  - Yalnızca Discord/Roblox alan adlarına sahte IP verilir; bu IP'ler tünele
-    yönlendirilir, diğer tüm trafik dokunulmadan geçer.
-  - Sahte IP'ye gelen TCP bağlantıları gVisor ağ yığınında karşılanır, gerçek
-    sunucuya açılır ve ilk TLS ClientHello düşük TTL'li sahte paket + SNI bölme
-    ile gönderilir.
+  - Tünele yalnızca `GlideVpnService.kt` içindeki uygulamalar (Discord, Roblox,
+    VK ve tarayıcılar) girer. TCP bağlantıları gVisor ağ yığınında karşılanır ve
+    gerçek sunucuya açılır.
+  - Listedeki sitelerde ilk TLS ClientHello düşük TTL'li sahte paket veya SNI
+    bölme ile gönderilir. Diğer siteler önce olduğu gibi denenir; bağlantı
+    kesilirse uygulamaya hissettirmeden korumalı olarak yeniden açılır.
+  - Engelli olduğu anlaşılan siteler yalnızca bellekte tutulur.
 - `android/app` — Kotlin + Jetpack Compose arayüz ve `VpnService`. Tek düğme
   bağlantıyı açar/kapatır.
 
@@ -46,5 +48,5 @@ SDK yolu `local.properties` içindeki `sdk.dir` ile verilir.
 
 ## Alan adları
 
-Çözüm `android/core/glide/rules.go` içindeki listeden gelir ve masaüstü
-`rules/rules.yaml` ile aynı Discord/Roblox alan adlarını kapsar.
+İlk paketten itibaren korunan alan adları `android/core/glide/rules.go`
+içindedir ve masaüstü `rules/rules.yaml` ile aynı Discord/Roblox adlarını kapsar.

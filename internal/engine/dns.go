@@ -124,6 +124,7 @@ func ensureEncryptedDNS() {
 		return
 	}
 
+	started := time.Now()
 	ifaces, err := dnsInterfaceLister()
 	if err != nil {
 		appendEngineLog("dns: interface list failed: " + err.Error())
@@ -184,6 +185,7 @@ func ensureEncryptedDNS() {
 		dnsTemplateSetter(true)
 		dnsTemplatesOn = true
 	}
+	templatesReady := time.Since(started)
 
 	applied := dnsServerApplier(pending, dnsModeTargets())
 	for index := range applied {
@@ -205,8 +207,14 @@ func ensureEncryptedDNS() {
 	}
 
 	dnsCacheFlusher()
+	serversSet := time.Since(started)
 
 	elapsed, ok := verifyEncryptedDNS()
+	appendEngineLog(fmt.Sprintf("dns: templates %dms, servers %dms, verified %dms", templatesReady.Milliseconds(), serversSet.Milliseconds(), time.Since(started).Milliseconds()))
+	if ok {
+		// Programs kept asking while the resolvers changed; drop those answers.
+		dnsCacheFlusher()
+	}
 	if ok && dnsMode == dnsModeProxy && dnsActiveProxy.Served() == 0 {
 		appendEngineLog("dns: resolution works but did not pass through the local DoH proxy")
 		setDNSFinding(&TuningFinding{
@@ -633,6 +641,9 @@ func configureDoHTemplates(enable bool) {
 	servers := append(append([]dohServer{}, encryptedDNSServers...), encryptedDNSServersV6...)
 	var wg sync.WaitGroup
 	for _, server := range servers {
+		if template, on, found := registeredDoHTemplate(server.IP); found && on == enable && template == server.Template {
+			continue
+		}
 		wg.Add(1)
 		go func(server dohServer) {
 			defer wg.Done()
@@ -649,6 +660,9 @@ func configureDoHTemplates(enable bool) {
 }
 
 func flushSystemDNSCache() {
+	if flushDNSCacheNative() {
+		return
+	}
 	runHidden(5*time.Second, "ipconfig", "/flushdns")
 }
 

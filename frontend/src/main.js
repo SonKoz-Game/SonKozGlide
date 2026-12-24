@@ -37,7 +37,6 @@ const UNINSTALL_CLOSE_MS = 2400;
 const STRATEGY_NAMES = {
     'md5-disorder': 'Kalkan · karışık',
     'md5-fake': 'Kalkan · tekli',
-    'autottl-split': 'Akıllı TTL · bölmeli',
     'ttl-fake': 'TTL · tekli',
     'ttl-hostfake': 'TTL · host bölme',
     'md5-split': 'Klasik · bölmeli',
@@ -56,7 +55,7 @@ const SERVICE_META = {
 const UNINSTALL_STEPS = {
     connection: {
         active: 'Bağlantı kapatılıyor', done: 'Bağlantı kapatıldı', skipped: 'Bağlantı zaten kapalı',
-        ticker: 'winws.exe · süreç sonlandırılıyor'
+        ticker: 'paket motoru · durduruluyor'
     },
     network: {
         active: 'Ağ ayarları geri yükleniyor', done: 'Ağ ayarları geri yüklendi', skipped: 'Ağ ayarları değişmemiş',
@@ -97,7 +96,7 @@ function describeUninstall(event) {
     switch (event.step) {
     case 'connection':
         if (event.state === 'done') {
-            detail = items.length > 1 ? `${items.length} süreç durduruldu` : `${items[0] || 'winws'} durduruldu`;
+            detail = items.length > 1 ? `${items.length} süreç durduruldu` : (items[0] ? `${items[0]} durduruldu` : '');
         }
         break;
     case 'network':

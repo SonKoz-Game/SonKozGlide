@@ -71,7 +71,7 @@ func shortFileRemoveWait(t *testing.T, wait time.Duration) {
 
 func TestRemoveTreeDeletesEverything(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), TargetDirName)
-	writeTestFile(t, filepath.Join(dir, "winws.exe"), 3)
+	writeTestFile(t, filepath.Join(dir, "WinDivert64.sys"), 3)
 	writeTestFile(t, filepath.Join(dir, "logs", "sk_service.log"), 5)
 
 	var result FileRemoval

@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -31,39 +28,9 @@ var (
 	scanCancels   = map[uint64]context.CancelFunc{}
 	connectMu     sync.Mutex
 	fallbackUntil time.Time
-	launchFn      = launchBroker
+	launchFn      = launchSession
 	verifyFn      = verifyStrategy
 )
-
-type brokerProc struct {
-	cmd      *exec.Cmd
-	done     chan struct{}
-	logFile  *os.File
-	started  time.Time
-	strategy Strategy
-}
-
-func (p *brokerProc) alive() bool {
-	select {
-	case <-p.done:
-		return false
-	default:
-		return true
-	}
-}
-
-func (p *brokerProc) stop() {
-	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-		select {
-		case <-p.done:
-		case <-time.After(3 * time.Second):
-		}
-	}
-	if p.logFile != nil {
-		_ = p.logFile.Close()
-	}
-}
 
 type verifyResult struct {
 	metrics  []probeMetric
@@ -112,41 +79,7 @@ func cancelScans() {
 	}
 }
 
-func launchBroker(s Strategy) (*brokerProc, error) {
-	targetDir := getTargetDir()
-	cmd := hideWindow(exec.Command(filepath.Join(targetDir, brokerExe), buildArgs(s)...))
-	cmd.Dir = targetDir
-
-	logFile, err := openServiceLog(filepath.Join(targetDir, "sk_service.log"))
-	if err == nil {
-		_, _ = fmt.Fprintf(logFile, "\n[%s] starting strategy=%s\n", time.Now().Format(time.RFC3339), s.ID)
-		cmd.Stdout = logFile
-		cmd.Stderr = logFile
-	} else {
-		logFile = nil
-	}
-
-	if err := cmd.Start(); err != nil {
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-		return nil, err
-	}
-
-	p := &brokerProc{cmd: cmd, done: make(chan struct{}), logFile: logFile, started: time.Now(), strategy: s}
-	go func() {
-		_ = cmd.Wait()
-		close(p.done)
-	}()
-
-	if !waitForProcessStable(cmd, startupStableWindow) {
-		p.stop()
-		return nil, fmt.Errorf("servis baslatilamadi (surec aninda kapandi)")
-	}
-	return p, nil
-}
-
-func verifyStrategy(ctx context.Context, p *brokerProc) verifyResult {
+func verifyStrategy(ctx context.Context, p *session) verifyResult {
 	var metrics []probeMetric
 	var rounds []string
 	for round := 0; round < verifyRounds; round++ {
@@ -255,7 +188,7 @@ func connectStrategies(ctx context.Context, run uint64, phase Phase, order []Str
 			emitProgress(ProgressEvent{Run: run, Step: "strategy", State: state, Detail: s.ID, Index: i + 1, Total: len(order), OK: res.ok, Count: res.count, Latency: res.latency})
 			reportVerifiedServices(run, res.metrics)
 			step(run, "ready", stepDone, s.ID)
-			if !adoptBroker(p, res, admit) {
+			if !adoptSession(p, res, admit) {
 				p.stop()
 				return errScanCanceled
 			}
@@ -295,7 +228,7 @@ func connectStrategies(ctx context.Context, run uint64, phase Phase, order []Str
 	}
 	emitProgress(ProgressEvent{Run: run, Step: "strategy", State: stepSkipped, Detail: best.ID, OK: bestOK})
 	step(run, "ready", stepFailed, best.ID)
-	if !adoptBroker(p, verifyResult{state: healthInconclusive, partial: true}, admit) {
+	if !adoptSession(p, verifyResult{state: healthInconclusive, partial: true}, admit) {
 		p.stop()
 		return errScanCanceled
 	}
@@ -303,7 +236,7 @@ func connectStrategies(ctx context.Context, run uint64, phase Phase, order []Str
 	return nil
 }
 
-func adoptBroker(p *brokerProc, res verifyResult, admit func() bool) bool {
+func adoptSession(p *session, res verifyResult, admit func() bool) bool {
 	healthCtx, cancelHealth := context.WithCancel(context.Background())
 
 	mu.Lock()
@@ -314,9 +247,7 @@ func adoptBroker(p *brokerProc, res verifyResult, admit func() bool) bool {
 	}
 	serviceGeneration++
 	generation := serviceGeneration
-	winwsProcess = p.cmd
-	processDone = p.done
-	currentLogFile = p.logFile
+	activeSession = p
 	connectionHealthy = res.state == healthOK
 	activeStrategy = p.strategy.ID
 	healthCheckCancel = cancelHealth
@@ -344,7 +275,7 @@ func adoptBroker(p *brokerProc, res verifyResult, admit func() bool) bool {
 		firstCheck = unverifiedRecheckDelay
 	}
 	go monitorService(p, generation)
-	go healthCheckLoop(healthCtx, p.cmd, p.strategy.ID, firstCheck)
+	go healthCheckLoop(healthCtx, p, firstCheck)
 	return true
 }
 

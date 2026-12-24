@@ -50,8 +50,8 @@ class MainActivity : ComponentActivity() {
 
     private fun toggle(phase: Phase) {
         when (phase) {
-            Phase.ACIK, Phase.HATA -> stopVpn()
-            Phase.KAPALI -> ensureNotifThenVpn()
+            Phase.ACIK -> stopVpn()
+            Phase.KAPALI, Phase.HATA -> ensureNotifThenVpn()
             else -> {}
         }
     }

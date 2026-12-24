@@ -7,9 +7,14 @@ const defaultStrategyID = "ttl-split"
 type desyncMode int
 
 const (
+	// modeSplit sends the hello in two segments.
 	modeSplit desyncMode = iota
-	modeFakeTTL
+	// modeFakeSplit sends a decoy in place of the head, up to the split point.
 	modeFakeSplit
+	// modeFakeWhole does so for all of the hello but its last byte.
+	modeFakeWhole
+	// modeDisorder makes the head arrive after the rest.
+	modeDisorder
 )
 
 type strategy struct {
@@ -20,17 +25,19 @@ type strategy struct {
 	SplitSNI bool
 }
 
+func (s strategy) usesDecoy() bool { return s.Mode == modeFakeSplit || s.Mode == modeFakeWhole }
+
 var strategyCatalog = []strategy{
-	{ID: "ttl-split", Mode: modeFakeSplit, TTL: 5, SplitPos: 1, SplitSNI: true},
-	{ID: "ttl-split-low", Mode: modeFakeSplit, TTL: 3, SplitPos: 1, SplitSNI: true},
-	{ID: "ttl-split-mid", Mode: modeFakeSplit, TTL: 4, SplitPos: 1, SplitSNI: true},
-	{ID: "ttl-split-high", Mode: modeFakeSplit, TTL: 6, SplitPos: 1, SplitSNI: true},
-	{ID: "ttl-fake", Mode: modeFakeTTL, TTL: 5, SplitSNI: true},
-	{ID: "ttl-fake-low", Mode: modeFakeTTL, TTL: 2, SplitSNI: true},
-	{ID: "ttl-fake-high", Mode: modeFakeTTL, TTL: 7, SplitSNI: true},
-	{ID: "split-sni", Mode: modeSplit, SplitPos: 1, SplitSNI: true},
-	{ID: "split-pos", Mode: modeSplit, SplitPos: 2},
-	{ID: "split-pos3", Mode: modeSplit, SplitPos: 3},
+	{ID: "ttl-split", Mode: modeFakeSplit, TTL: 5, SplitSNI: true},
+	{ID: "ttl-fake", Mode: modeFakeWhole, TTL: 5},
+	{ID: "disorder", Mode: modeDisorder, TTL: 1, SplitSNI: true},
+	{ID: "ttl-split-mid", Mode: modeFakeSplit, TTL: 4, SplitSNI: true},
+	{ID: "ttl-split-high", Mode: modeFakeSplit, TTL: 6, SplitSNI: true},
+	{ID: "ttl-split-low", Mode: modeFakeSplit, TTL: 3, SplitSNI: true},
+	{ID: "ttl-fake-low", Mode: modeFakeWhole, TTL: 3},
+	{ID: "ttl-fake-high", Mode: modeFakeWhole, TTL: 7},
+	{ID: "split-sni", Mode: modeSplit, SplitSNI: true},
+	{ID: "split-pos", Mode: modeSplit, SplitPos: 1},
 }
 
 func strategyByID(id string) (strategy, bool) {
@@ -42,33 +49,19 @@ func strategyByID(id string) (strategy, bool) {
 	return strategy{}, false
 }
 
-func normalizeStrategy(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return defaultStrategyID
-	}
-	if _, ok := strategyByID(id); ok {
-		return id
-	}
-	return defaultStrategyID
+// normalizeStrategy returns id if it can be used here, else the first that can.
+func normalizeStrategy(id string, decoys bool) string {
+	return strategyOrder(strings.TrimSpace(id), decoys)[0].ID
 }
 
-func strategyOrder(preferred string) []strategy {
-	var head strategy
-	hasHead := false
-	if s, ok := strategyByID(preferred); ok {
-		head = s
-		hasHead = true
-	}
+func strategyOrder(preferred string, decoys bool) []strategy {
 	out := make([]strategy, 0, len(strategyCatalog))
-	if hasHead {
-		out = append(out, head)
-	}
-	for _, s := range strategyCatalog {
-		if hasHead && s.ID == head.ID {
-			continue
+	for _, first := range []bool{true, false} {
+		for _, s := range strategyCatalog {
+			if (s.ID == preferred) == first && (decoys || !s.usesDecoy()) {
+				out = append(out, s)
+			}
 		}
-		out = append(out, s)
 	}
 	return out
 }

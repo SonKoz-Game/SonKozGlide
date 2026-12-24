@@ -217,7 +217,7 @@ func TestShutdownStopsAndRefusesLaterStarts(t *testing.T) {
 	RequestStart()
 	waitForIdleWorker(t)
 	if calls := rec.snapshot(); len(calls) != 3 {
-		t.Fatalf("an uninstall must not be able to relaunch winws, got %v", calls)
+		t.Fatalf("an uninstall must not be able to connect again, got %v", calls)
 	}
 	if State().Phase != PhaseIdle {
 		t.Fatalf("expected idle after shutdown, got %q", State().Phase)

@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -103,12 +104,8 @@ private fun PowerButton(phase: Phase, onToggle: () -> Unit) {
         },
         label = "accent"
     )
-    val spin by rememberInfiniteTransition(label = "spin").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-        label = "angle"
-    )
+    // Only while busy: a running animation redraws every frame.
+    val spin = if (busy) spinAngle() else null
     val label = buttonLabel(phase)
 
     Box(
@@ -125,8 +122,8 @@ private fun PowerButton(phase: Phase, onToggle: () -> Unit) {
             val arcSize = size.copy(width = size.width - stroke.width, height = size.height - stroke.width)
             val ring = if (phase == Phase.ACIK || phase == Phase.HATA) accent else colors.outline
             drawCircle(ring, radius = size.minDimension / 2 - inset, style = stroke)
-            if (busy) {
-                drawArc(accent, spin - 90f, 94f, false, Offset(inset, inset), arcSize, style = stroke)
+            if (spin != null) {
+                drawArc(accent, spin.value - 90f, 94f, false, Offset(inset, inset), arcSize, style = stroke)
             }
         }
         Box(
@@ -140,6 +137,14 @@ private fun PowerButton(phase: Phase, onToggle: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun spinAngle(): State<Float> = rememberInfiniteTransition(label = "spin").animateFloat(
+    initialValue = 0f,
+    targetValue = 360f,
+    animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+    label = "angle"
+)
 
 @Composable
 private fun PowerIcon(color: Color) {

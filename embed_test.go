@@ -8,10 +8,10 @@ import (
 
 func TestEmbeddedBinarySets(t *testing.T) {
 	sets := map[string][]string{
-		"resources/x64": {"WinDivert.dll", "WinDivert64.sys", "cygwin1.dll", "winws.exe"},
+		"resources/x64": {"WinDivert64.sys"},
 	}
 	if runtime.GOARCH == "386" {
-		sets["resources/x86"] = []string{"WinDivert.dll", "WinDivert32.sys", "cygwin1.dll", "winws.exe"}
+		sets["resources/x86"] = []string{"WinDivert32.sys"}
 	} else if _, err := fs.Stat(embeddedFiles, "resources/x86"); err == nil {
 		t.Fatal("a 64-bit build can never run on 32-bit Windows and must not carry the x86 set")
 	}

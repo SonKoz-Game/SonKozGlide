@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -113,4 +114,36 @@ func nativeServerList(csv string) string {
 		}
 	}
 	return strings.Join(kept, ",")
+}
+
+const dohAutoUpgrade = 8
+
+// registeredDoHTemplate reads what netsh stored for a DNS server. Knowing it
+// saves two netsh runs, which take seconds while Windows is still signing in.
+func registeredDoHTemplate(ip string) (template string, autoUpgrade bool, found bool) {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DohWellKnownServers\`+ip, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return "", false, false
+	}
+	defer key.Close()
+	template, _, err = key.GetStringValue("Template")
+	if err != nil {
+		return "", false, false
+	}
+	flags, _, err := key.GetIntegerValue("Flags")
+	if err != nil {
+		return "", false, false
+	}
+	return template, flags == dohAutoUpgrade, flags == dohAutoUpgrade || flags == 0
+}
+
+var procDnsFlushResolverCache = windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache")
+
+func flushDNSCacheNative() bool {
+	if procDnsFlushResolverCache.Find() != nil {
+		return false
+	}
+	ret, _, _ := procDnsFlushResolverCache.Call()
+	return ret != 0
 }

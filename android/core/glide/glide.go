@@ -1,6 +1,7 @@
 package glide
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -40,7 +41,12 @@ type Tunnel struct {
 
 	conns       relay.Conns
 	quicBlocked relay.AddrSet
-	verifying   atomic.Bool
+	blocked     relay.Sites
+
+	life         context.Context
+	end          context.CancelFunc
+	verifyMu     sync.Mutex
+	verifyCancel context.CancelFunc
 }
 
 func defaultOptions() *Options {
@@ -98,9 +104,11 @@ func start(fd int, opts *Options, logger Logger) (*Tunnel, error) {
 		dnsV4:    dnsV4,
 		dnsV6:    dnsV6,
 	}
-	t.setStrategyID(normalizeStrategy(base.Strategy))
+	t.life, t.end = context.WithCancel(context.Background())
+	t.setStrategyID(normalizeStrategy(base.Strategy, decoysWork()))
 	st, err := startTunStack(fd, base, t)
 	if err != nil {
+		t.end()
 		return nil, err
 	}
 	t.stack = st
@@ -115,6 +123,7 @@ func (t *Tunnel) Stop() {
 	if t.stopped.Swap(true) {
 		return
 	}
+	t.end()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.stack != nil {
@@ -133,7 +142,7 @@ func (t *Tunnel) NetworkChanged() {
 		return
 	}
 	dropped := t.conns.Reset()
-	t.resolver.close()
+	t.resolver.reset()
 	t.logf("ag degisti, %d baglanti yenilendi", dropped)
 	go t.verify()
 }

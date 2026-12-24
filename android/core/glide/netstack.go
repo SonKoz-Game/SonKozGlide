@@ -128,7 +128,7 @@ func (t *Tunnel) handleTCP(r *tcp.ForwarderRequest) {
 		go t.serveDNSTCP(local)
 		return
 	}
-	go t.pipeTCP(local, remote, port)
+	go t.pipeTCP(local, remote, dst, port)
 }
 
 func (t *Tunnel) handleUDP(r *udp.ForwarderRequest) bool {

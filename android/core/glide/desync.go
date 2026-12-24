@@ -3,17 +3,31 @@
 package glide
 
 import (
+	"bytes"
 	"errors"
 	"net"
+	"sync"
+	"time"
 
 	"github.com/SonKoz-Game/SonKozGlide/android/core/internal/relay"
 	"golang.org/x/sys/unix"
 )
 
-const defaultHopLimit = 64
+const (
+	defaultHopLimit  = 64
+	pageProbeTimeout = time.Second
+
+	// decoyLeaves is how long the network hardware gets to read the decoy
+	// before the real data replaces it. The kernel retransmits a lone segment
+	// after 200 ms at the earliest.
+	decoyLeaves = 10 * time.Millisecond
+)
 
 func writeDesynced(remote net.Conn, first []byte, s strategy) error {
 	pos := splitPoint(first, s)
+	if s.Mode == modeFakeWhole {
+		pos = len(first) - 1
+	}
 	if pos <= 0 || pos >= len(first) {
 		pos = 1
 		if len(first) < 2 {
@@ -24,8 +38,10 @@ func writeDesynced(remote net.Conn, first []byte, s strategy) error {
 	switch s.Mode {
 	case modeSplit:
 		return writeSplit(remote, first, pos)
-	case modeFakeTTL, modeFakeSplit:
-		return writeExpiring(remote, first, pos, s)
+	case modeFakeSplit, modeFakeWhole:
+		return writeExpiring(remote, first, pos, s.TTL, relay.Decoy(pos))
+	case modeDisorder:
+		return writeExpiring(remote, first, pos, s.TTL, nil)
 	default:
 		_, err := remote.Write(first)
 		return err
@@ -40,7 +56,10 @@ func writeSplit(remote net.Conn, first []byte, pos int) error {
 	return err
 }
 
-func writeExpiring(remote net.Conn, first []byte, pos int, s strategy) error {
+// writeExpiring sends the head so that it expires on the way, then the rest.
+// With a decoy the filter reads that instead of the head; the kernel later
+// retransmits the head itself.
+func writeExpiring(remote net.Conn, first []byte, pos int, ttl int, decoy []byte) error {
 	tcp, ok := remote.(*net.TCPConn)
 	if !ok {
 		return errors.New("tcp degil")
@@ -54,10 +73,10 @@ func writeExpiring(remote net.Conn, first []byte, pos int, s strategy) error {
 		sent := 0
 		var sendErr error
 		if err := raw.Control(func(fd uintptr) {
-			if sendErr = setHopLimit(int(fd), isV6, s.TTL); sendErr != nil {
+			if sendErr = setHopLimit(int(fd), isV6, ttl); sendErr != nil {
 				return
 			}
-			sent, sendErr = splicePage(int(fd), head)
+			sent, sendErr = splicePage(int(fd), head, decoy)
 			setHopLimit(int(fd), isV6, defaultHopLimit)
 		}); err != nil {
 			return 0, err
@@ -68,14 +87,22 @@ func writeExpiring(remote net.Conn, first []byte, pos int, s strategy) error {
 
 // splicePage queues data from a page of its own. The kernel reads that page
 // again when it retransmits, so it must not be Go memory that gets reused;
-// unmapping it leaves the kernel's reference intact.
-func splicePage(sock int, data []byte) (int, error) {
-	page, err := unix.Mmap(-1, 0, len(data), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+// unmapping it leaves the kernel's reference intact. With a decoy of the same
+// length, the page holds that while the first copy goes out and data after.
+func splicePage(sock int, data []byte, decoy []byte) (int, error) {
+	page, err := unix.Mmap(-1, 0, len(data), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_ANONYMOUS)
 	if err != nil {
 		return 0, err
 	}
 	defer unix.Munmap(page)
 	copy(page, data)
+	if decoy != nil {
+		copy(page, decoy)
+		defer func() {
+			time.Sleep(decoyLeaves)
+			copy(page, data)
+		}()
+	}
 
 	fds := make([]int, 2)
 	if err := unix.Pipe2(fds, unix.O_CLOEXEC); err != nil {
@@ -103,6 +130,49 @@ func splicePage(sock int, data []byte) (int, error) {
 	}
 	return sent, nil
 }
+
+// decoysWork checks on a local connection that the kernel keeps using the page
+// it was given. One that copies it would deliver the decoy to the server and
+// break every connection.
+var decoysWork = sync.OnceValue(func() bool {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return false
+	}
+	defer listener.Close()
+	client, err := net.DialTimeout("tcp4", listener.Addr().String(), pageProbeTimeout)
+	if err != nil {
+		return false
+	}
+	defer client.Close()
+	server, err := listener.Accept()
+	if err != nil {
+		return false
+	}
+	defer server.Close()
+
+	raw, err := client.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		return false
+	}
+	want := bytes.Repeat([]byte{'r'}, 600)
+	sent := 0
+	if raw.Control(func(fd uintptr) {
+		sent, err = splicePage(int(fd), want, bytes.Repeat([]byte{'d'}, len(want)))
+	}) != nil || err != nil || sent != len(want) {
+		return false
+	}
+	got := make([]byte, len(want))
+	server.SetReadDeadline(time.Now().Add(pageProbeTimeout))
+	for have := 0; have < len(got); {
+		n, err := server.Read(got[have:])
+		if err != nil {
+			return false
+		}
+		have += n
+	}
+	return bytes.Equal(got, want)
+})
 
 func setHopLimit(fd int, isV6 bool, ttl int) error {
 	if ttl <= 0 {

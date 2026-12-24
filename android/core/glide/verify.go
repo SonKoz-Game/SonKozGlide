@@ -4,20 +4,40 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	verifyHost     = "discord.com"
-	verifyTimeout  = 6 * time.Second
-	verifySettle   = 2 * time.Second
-	verifyProbes   = 6
-	verifyAccept   = 4
-	verifyKeep     = 2
-	verifyRetryGap = 45 * time.Second
-	verifyRetries  = 3
+	probeTimeout      = 4 * time.Second
+	verifyRounds      = 2
+	verifyMaxFailures = 1
+	verifyMinTargets  = 4
+	resolveTimeout    = 4 * time.Second
+	resolveAttempts   = 5
+	resolveRetryGap   = 250 * time.Millisecond
+	verifyRetryGap    = 45 * time.Second
+	verifyRetries     = 3
 )
+
+// verifyHosts are looked up and contacted together. One name alone cannot tell
+// a strategy that works from one that gets lucky.
+var verifyHosts = []string{
+	"discord.com",
+	"gateway.discord.gg",
+	"discordapp.com",
+	"cdn.discordapp.com",
+	"media.discordapp.net",
+	"roblox.com",
+	"apis.roblox.com",
+	"tr.rbxcdn.com",
+}
+
+type verifyTarget struct {
+	host string
+	ips  []net.IP
+}
 
 type desyncConn struct {
 	net.Conn
@@ -37,123 +57,147 @@ func (c *desyncConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
+// verify looks for a strategy that works on this network. A request made while
+// one is running starts it over, as the network has changed since.
 func (t *Tunnel) verify() {
-	if !t.verifying.CompareAndSwap(false, true) {
-		return
+	t.verifyMu.Lock()
+	if t.verifyCancel != nil {
+		t.verifyCancel()
 	}
-	defer t.verifying.Store(false)
-	for round := 0; round < verifyRetries; round++ {
-		if t.stopped.Load() {
-			return
-		}
-		if t.runVerify() {
-			return
-		}
-		if round+1 < verifyRetries {
+	ctx, cancel := context.WithCancel(t.life)
+	t.verifyCancel = cancel
+	t.verifyMu.Unlock()
+	defer cancel()
+
+	for round := range verifyRetries {
+		if round > 0 {
 			t.logf("dogrulama tekrar denenecek")
-			if t.sleepStoppable(verifyRetryGap) {
+			if !sleepContext(ctx, verifyRetryGap) {
 				return
 			}
 		}
+		if t.runVerify(ctx) || ctx.Err() != nil {
+			return
+		}
 	}
 }
 
-func (t *Tunnel) sleepStoppable(d time.Duration) bool {
+func sleepContext(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
-	step := 250 * time.Millisecond
-	elapsed := time.Duration(0)
-	for elapsed < d {
-		if t.stopped.Load() {
-			return true
-		}
-		time.Sleep(step)
-		elapsed += step
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
-	return t.stopped.Load()
 }
 
-func (t *Tunnel) runVerify() bool {
-	ips := t.resolveVerifyIPs()
-	if len(ips) == 0 {
-		t.logf("dogrulama: dns yaniti yok")
+func (t *Tunnel) runVerify(ctx context.Context) bool {
+	targets := t.resolveTargets(ctx)
+	if len(targets) == 0 {
+		if ctx.Err() == nil {
+			t.logf("dogrulama: dns yaniti yok")
+		}
 		return false
 	}
 
-	best := strategy{}
-	bestScore := -1
-	for _, s := range strategyOrder(t.strategyID()) {
-		if t.stopped.Load() {
-			return true
+	var best strategy
+	bestShare := 0.0
+	decoys := decoysWork()
+	if !decoys {
+		t.logf("sahte paket bu cihazda kullanilamiyor")
+	}
+	for _, s := range strategyOrder(t.strategyID(), decoys) {
+		ok, total := t.measure(ctx, targets, s)
+		if ctx.Err() != nil {
+			return false
 		}
-		score := t.probeStrategy(ips, s)
-		if score > bestScore {
-			bestScore = score
-			best = s
-		}
-		if score >= verifyAccept {
+		if total-ok <= verifyMaxFailures {
 			t.setStrategyID(s.ID)
-			t.logf("strateji secildi: %s (%d/%d)", s.ID, score, verifyProbes)
+			t.logf("strateji secildi: %s (%d/%d)", s.ID, ok, total)
 			return true
+		}
+		t.logf("%s elendi (%d/%d)", s.ID, ok, total)
+		if share := float64(ok) / float64(total); share > bestShare {
+			best, bestShare = s, share
 		}
 	}
 
-	if bestScore >= verifyKeep {
+	if bestShare >= 0.5 {
 		t.setStrategyID(best.ID)
-		t.logf("en iyi strateji: %s (%d/%d)", best.ID, bestScore, verifyProbes)
-		return true
+		t.logf("en iyi strateji: %s (%%%.0f)", best.ID, bestShare*100)
+	} else {
+		t.logf("dogrulama: uygun strateji bulunamadi")
 	}
-
-	t.logf("dogrulama: uygun strateji bulunamadi")
 	return false
 }
 
-func (t *Tunnel) resolveVerifyIPs() []net.IP {
-	for attempt := 0; attempt < 4; attempt++ {
-		if t.stopped.Load() {
-			return nil
+func (t *Tunnel) resolveTargets(ctx context.Context) []verifyTarget {
+	gap := resolveRetryGap
+	for attempt := range resolveAttempts {
+		if attempt > 0 {
+			if !sleepContext(ctx, gap) {
+				return nil
+			}
+			gap *= 2
 		}
-		time.Sleep(verifySettle)
-		ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout*2)
-		resolved, err := t.resolver.resolveA(ctx, verifyHost)
-		cancel()
-		if err == nil && len(resolved) > 0 {
-			return resolved
+		found := make([]verifyTarget, len(verifyHosts))
+		var wg sync.WaitGroup
+		for i, host := range verifyHosts {
+			wg.Go(func() {
+				lookup, cancel := context.WithTimeout(ctx, resolveTimeout)
+				defer cancel()
+				if ips, err := t.resolver.resolveA(lookup, host); err == nil {
+					found[i] = verifyTarget{host, ips}
+				}
+			})
+		}
+		wg.Wait()
+		targets := found[:0]
+		for _, target := range found {
+			if len(target.ips) > 0 {
+				targets = append(targets, target)
+			}
+		}
+		if len(targets) >= verifyMinTargets {
+			return targets
 		}
 	}
 	return nil
 }
 
-func (t *Tunnel) probeStrategy(ips []net.IP, s strategy) int {
-	successes := 0
-	for i := 0; i < verifyProbes; i++ {
-		if t.stopped.Load() {
-			return successes
+// measure contacts every target at once. A single miss may be chance, so the
+// round is repeated; more than that rules the strategy out.
+func (t *Tunnel) measure(ctx context.Context, targets []verifyTarget, s strategy) (ok, total int) {
+	for range verifyRounds {
+		var good atomic.Int32
+		var wg sync.WaitGroup
+		for _, target := range targets {
+			wg.Go(func() {
+				if t.probe(ctx, target, s) {
+					good.Add(1)
+				}
+			})
 		}
-		if t.probe(ips, s) {
-			successes++
+		wg.Wait()
+		ok += int(good.Load())
+		total += len(targets)
+		if failures := total - ok; failures == 0 || failures > verifyMaxFailures {
+			break
 		}
 	}
-	return successes
+	return ok, total
 }
 
-func (t *Tunnel) probe(ips []net.IP, s strategy) bool {
-	raw := t.dial(ips, 443)
+func (t *Tunnel) probe(ctx context.Context, target verifyTarget, s strategy) bool {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	raw := t.dial(ctx, target.ips, 443)
 	if raw == nil {
 		return false
 	}
 	defer raw.Close()
-	conn := &desyncConn{Conn: raw, strategy: s}
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: verifyHost})
-	deadline := time.Now().Add(verifyTimeout)
-	raw.SetDeadline(deadline)
-	hctx, hcancel := context.WithDeadline(context.Background(), deadline)
-	defer hcancel()
-	err := tlsConn.HandshakeContext(hctx)
-	raw.SetDeadline(time.Time{})
-	if err != nil {
-		return false
-	}
-	tlsConn.Close()
-	return true
+	conn := tls.Client(&desyncConn{Conn: raw, strategy: s}, &tls.Config{ServerName: target.host})
+	return conn.HandshakeContext(ctx) == nil
 }

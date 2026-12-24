@@ -25,14 +25,17 @@ func (t *Tunnel) handleDNS(ctx context.Context, query []byte) []byte {
 	return reply
 }
 
-// learnAddresses remembers where listed services live.
+// learnAddresses remembers where listed services and blocked sites live.
 func (t *Tunnel) learnAddresses(reply []byte) {
 	var parser dnsmessage.Parser
 	if _, err := parser.Start(reply); err != nil {
 		return
 	}
 	question, err := parser.Question()
-	if err != nil || !t.rules.match(question.Name.String()) {
+	if err != nil {
+		return
+	}
+	if name := question.Name.String(); !t.rules.match(name) && !t.blocked.Has(name) {
 		return
 	}
 	for _, ip := range parseAnswers(reply) {

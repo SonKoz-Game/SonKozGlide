@@ -3,74 +3,34 @@ package engine
 import (
 	"sort"
 	"time"
+
+	"github.com/SonKoz-Game/SonKozGlide/internal/desync"
 )
 
-type Strategy struct {
-	ID      string
-	TCP     []string
-	QuicTTL string
-}
+// Strategy is a way to send the start of a connection past the DPI.
+type Strategy = desync.Strategy
 
+var (
+	firstByte   = []desync.Position{desync.AfterFirstByte}
+	byteAndName = []desync.Position{desync.AfterFirstByte, desync.MiddleOfDomain}
+)
+
+// strategyCatalog starts with strategies that suit any site.
 var strategyCatalog = []Strategy{
-	{
-		ID:      "md5-disorder",
-		TCP:     []string{"--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld", "--dpi-desync-fooling=md5sig"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "md5-fake",
-		TCP:     []string{"--dpi-desync=fake", "--dpi-desync-fooling=md5sig"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "autottl-split",
-		TCP:     []string{"--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=1", "--dpi-desync-autottl=2"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "ttl-fake",
-		TCP:     []string{"--dpi-desync=fake", "--dpi-desync-ttl=5"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "ttl-hostfake",
-		TCP:     []string{"--dpi-desync=hostfakesplit", "--dpi-desync-ttl=5"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "md5-split",
-		TCP:     []string{"--dpi-desync=fake,split", "--dpi-desync-split-pos=1", "--dpi-desync-fooling=md5sig", "--dpi-desync-ttl=4", "--hostcase"},
-		QuicTTL: "4",
-	},
-	{
-		ID:      "md5-disorder2",
-		TCP:     []string{"--dpi-desync=fake,disorder2", "--dpi-desync-split-pos=1", "--dpi-desync-fooling=md5sig", "--dpi-desync-ttl=5", "--hostcase"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "badseq-disorder",
-		TCP:     []string{"--dpi-desync=fake,disorder2", "--dpi-desync-split-pos=1", "--dpi-desync-fooling=md5sig,badseq", "--dpi-desync-ttl=6", "--hostcase"},
-		QuicTTL: "6",
-	},
-	{
-		ID:      "badseq-split",
-		TCP:     []string{"--dpi-desync=fake,split2", "--dpi-desync-split-pos=1", "--dpi-desync-fooling=md5sig,badseq", "--dpi-desync-ttl=5", "--hostcase"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "seqovl-split",
-		TCP:     []string{"--dpi-desync=multisplit", "--dpi-desync-split-pos=1", "--dpi-desync-split-seqovl=681"},
-		QuicTTL: "5",
-	},
-	{
-		ID:      "plain-disorder",
-		TCP:     []string{"--dpi-desync=multidisorder", "--dpi-desync-split-pos=1,midsld"},
-		QuicTTL: "5",
-	},
+	{ID: "md5-disorder2", Fake: true, Split: firstByte, Reverse: true, MD5: true, TTL: 5, QUICTTL: 5},
+	{ID: "ttl-fake", Fake: true, TTL: 5, QUICTTL: 5},
+	{ID: "ttl-hostfake", FakeName: true, TTL: 5, QUICTTL: 5},
+	{ID: "md5-split", Fake: true, FakePieces: true, Split: firstByte, MD5: true, TTL: 4, QUICTTL: 4},
+	{ID: "md5-disorder", Fake: true, Split: byteAndName, Reverse: true, MD5: true, QUICTTL: 5},
+	{ID: "md5-fake", Fake: true, MD5: true, QUICTTL: 5},
+	{ID: "badseq-disorder", Fake: true, Split: firstByte, Reverse: true, MD5: true, BadSeq: true, TTL: 6, QUICTTL: 6},
+	{ID: "badseq-split", Fake: true, Split: firstByte, MD5: true, BadSeq: true, TTL: 5, QUICTTL: 5},
+	{ID: "seqovl-split", Split: firstByte, Overlap: 681, QUICTTL: 5},
+	{ID: "plain-disorder", Split: byteAndName, Reverse: true, QUICTTL: 5},
 }
 
 var ispPreferredStrategy = map[ISPProfile]string{
-	ISPTurkTelekom: "md5-disorder",
+	ISPTurkTelekom: "md5-disorder2",
 	ISPSuperonline: "md5-split",
 	ISPVodafone:    "badseq-disorder",
 	ISPGeneric:     "md5-disorder2",
@@ -92,49 +52,6 @@ func isKnownStrategy(id string) bool {
 
 func preferredStrategy(profile ISPProfile) string {
 	return ispPreferredStrategy[profile]
-}
-
-func buildArgs(s Strategy) []string {
-	args := []string{
-		"--wf-tcp=443",
-		"--wf-udp=443," + discordVoicePorts,
-		"--filter-tcp=443",
-		"--hostlist=list.txt",
-	}
-	args = append(args, s.TCP...)
-	args = append(args, quicArgs(s.QuicTTL)...)
-	return append(args, discordVoiceArgs()...)
-}
-
-// discordVoicePorts are the UDP ports Discord voice servers listen on.
-const discordVoicePorts = "19294-19344,50000-50100"
-
-// discordVoiceArgs sends fakes ahead of Discord's IP discovery and STUN
-// packets. Voice servers are reached by IP address, so no hostlist applies.
-func discordVoiceArgs() []string {
-	return []string{
-		"--new",
-		"--filter-udp=" + discordVoicePorts,
-		"--filter-l7=discord,stun",
-		"--dpi-desync=fake",
-		"--dpi-desync-repeats=6",
-	}
-}
-
-func quicArgs(ttl string) []string {
-	if ttl == "" {
-		ttl = "5"
-	}
-	return []string{
-		"--new",
-		"--filter-udp=443",
-		"--filter-l7=quic",
-		"--hostlist=list.txt",
-		"--dpi-desync=fake",
-		"--dpi-desync-repeats=2",
-		"--dpi-desync-cutoff=n2",
-		"--dpi-desync-ttl=" + ttl,
-	}
 }
 
 func strategyOrder(preferred string, demoted string) []Strategy {

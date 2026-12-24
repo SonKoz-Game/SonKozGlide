@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,48 +12,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestBuildArgsIncludesQuicStrategy(t *testing.T) {
-	args := buildArgs(strategyCatalog[0])
-	joined := "\x00" + strings.Join(args, "\x00") + "\x00"
-
-	for _, want := range []string{
-		"--wf-tcp=443",
-		"--wf-udp=443,19294-19344,50000-50100",
-		"--filter-tcp=443",
-		"--new",
-		"--filter-udp=443",
-		"--filter-l7=quic",
-		"--dpi-desync-cutoff=n2",
-	} {
-		if !strings.Contains(joined, "\x00"+want+"\x00") {
-			t.Fatalf("buildArgs(%q) missing %q in %v", strategyCatalog[0].ID, want, args)
-		}
-	}
-}
-
-func TestQuicFakePacketsExpireBeforeTheRealServer(t *testing.T) {
+func TestFakesNeverReachTheServer(t *testing.T) {
 	for _, s := range strategyCatalog {
-		args := buildArgs(s)
-		quic := args[indexOfArg(t, args, "--new"):]
-
-		want := "--dpi-desync-ttl=" + s.QuicTTL
-		if !strings.Contains("\x00"+strings.Join(quic, "\x00")+"\x00", "\x00"+want+"\x00") {
-			t.Fatalf("strategy %q QUIC fakes must be TTL-limited with %q, got %v", s.ID, want, quic)
+		if s.SendsFakes() && !s.Guarded() {
+			t.Errorf("strategy %q sends TCP fakes that nothing stops from reaching the server", s.ID)
 		}
-	}
-}
-
-func TestEveryTCPFakeIsKeptAwayFromTheServer(t *testing.T) {
-	for _, s := range strategyCatalog {
-		mode := strategyArg(s, "--dpi-desync=")
-		if !strings.Contains(mode, "fake") {
-			continue
-		}
-		guarded := strategyArg(s, "--dpi-desync-ttl=") != "" ||
-			strategyArg(s, "--dpi-desync-autottl=") != "" ||
-			strings.Contains(strategyArg(s, "--dpi-desync-fooling="), "md5sig")
-		if !guarded {
-			t.Fatalf("strategy %q sends fakes that nothing stops from reaching the real server: %v", s.ID, s.TCP)
+		if s.QUICTTL == 0 || s.QUICTTL > 8 {
+			t.Errorf("strategy %q has QUIC fakes with TTL %d", s.ID, s.QUICTTL)
 		}
 	}
 }
@@ -62,17 +26,15 @@ func TestEveryTCPFakeIsKeptAwayFromTheServer(t *testing.T) {
 func TestBadseqStrategiesComeAfterEverySequenceValidFake(t *testing.T) {
 	seenBadseq := false
 	for _, s := range strategyCatalog {
-		badseq := strings.Contains(strategyArg(s, "--dpi-desync-fooling="), "badseq")
-		fake := strings.Contains(strategyArg(s, "--dpi-desync="), "fake")
-		if badseq {
+		if s.BadSeq {
 			seenBadseq = true
 			continue
 		}
-		if seenBadseq && fake {
+		if seenBadseq && s.SendsFakes() {
 			t.Fatalf("strategy %q must be tried before the badseq ones: a DPI that drops out-of-window packets ignores badseq fakes entirely", s.ID)
 		}
 	}
-	if strings.Contains(strategyArg(strategyCatalog[0], "--dpi-desync-fooling="), "badseq") {
+	if strategyCatalog[0].BadSeq {
 		t.Fatal("the first strategy must not rely on badseq")
 	}
 }
@@ -90,27 +52,6 @@ func TestStrategyIDsAreUnique(t *testing.T) {
 			t.Fatalf("ISP %q prefers unknown strategy %q", profile, id)
 		}
 	}
-}
-
-func strategyArg(s Strategy, prefix string) string {
-	for _, arg := range s.TCP {
-		if strings.HasPrefix(arg, prefix) {
-			return strings.TrimPrefix(arg, prefix)
-		}
-	}
-	return ""
-}
-
-func indexOfArg(t *testing.T, args []string, want string) int {
-	t.Helper()
-
-	for i, arg := range args {
-		if arg == want {
-			return i
-		}
-	}
-	t.Fatalf("expected %q in %v", want, args)
-	return 0
 }
 
 func TestAssessHealthTreatsDNSFailuresAsInconclusive(t *testing.T) {
@@ -370,24 +311,24 @@ func TestAdaptiveStateFromTheOldProfileEraIsDiscarded(t *testing.T) {
 	}
 }
 
-type fakeBroker struct {
+type fakeLauncher struct {
 	launched []string
-	procs    []*brokerProc
+	procs    []*session
 }
 
-func installFakeBroker(t *testing.T, verdicts map[string]verifyResult) *fakeBroker {
+func installFakeLauncher(t *testing.T, verdicts map[string]verifyResult) *fakeLauncher {
 	t.Helper()
 	useAdaptiveStateFile(t)
 
-	fake := &fakeBroker{}
+	fake := &fakeLauncher{}
 	oldLaunch, oldVerify := launchFn, verifyFn
-	launchFn = func(s Strategy) (*brokerProc, error) {
+	launchFn = func(s Strategy) (*session, error) {
 		fake.launched = append(fake.launched, s.ID)
-		p := &brokerProc{cmd: &exec.Cmd{}, done: make(chan struct{}), started: time.Now(), strategy: s}
+		p := newSession(s)
 		fake.procs = append(fake.procs, p)
 		return p, nil
 	}
-	verifyFn = func(ctx context.Context, p *brokerProc) verifyResult {
+	verifyFn = func(ctx context.Context, p *session) verifyResult {
 		if res, ok := verdicts[p.strategy.ID]; ok {
 			return res
 		}
@@ -398,8 +339,7 @@ func installFakeBroker(t *testing.T, verdicts map[string]verifyResult) *fakeBrok
 		mu.Lock()
 		isIntentionalStop = true
 		autoRestart = false
-		winwsProcess = nil
-		processDone = nil
+		activeSession = nil
 		activeStrategy = ""
 		connectionHealthy = false
 		fallbackUntil = time.Time{}
@@ -409,7 +349,7 @@ func installFakeBroker(t *testing.T, verdicts map[string]verifyResult) *fakeBrok
 		}
 		mu.Unlock()
 		for _, p := range fake.procs {
-			close(p.done)
+			p.finish()
 		}
 		setPhase(PhaseIdle, "")
 	})
@@ -419,7 +359,7 @@ func installFakeBroker(t *testing.T, verdicts map[string]verifyResult) *fakeBrok
 func TestConnectStrategiesSkipsAHalfBlockedStrategy(t *testing.T) {
 	order := strategyOrder("", "")
 	working := order[2].ID
-	fake := installFakeBroker(t, map[string]verifyResult{
+	fake := installFakeLauncher(t, map[string]verifyResult{
 		working: summarizeVerification(verificationMetrics(16, 16)),
 	})
 
@@ -442,7 +382,7 @@ func TestConnectStrategiesSkipsAHalfBlockedStrategy(t *testing.T) {
 func TestConnectStrategiesKeepsTheBestPartialStrategyWhenNothingPasses(t *testing.T) {
 	order := strategyOrder("", "")
 	best := order[3].ID
-	installFakeBroker(t, map[string]verifyResult{
+	installFakeLauncher(t, map[string]verifyResult{
 		best: summarizeVerification(verificationMetrics(12, 16)),
 	})
 
@@ -459,7 +399,7 @@ func TestConnectStrategiesKeepsTheBestPartialStrategyWhenNothingPasses(t *testin
 }
 
 func TestConnectStrategiesStopsWhenCancelled(t *testing.T) {
-	fake := installFakeBroker(t, nil)
+	fake := installFakeLauncher(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -502,22 +442,4 @@ func readAdaptiveStateForTest() adaptiveState {
 func useTempTargetDir(t *testing.T) {
 	t.Helper()
 	t.Setenv("PROGRAMDATA", t.TempDir())
-}
-
-// Discord voice runs over UDP outside port 443. Without its own profile the
-// client connects to signaling and then stays at NO_ROUTE.
-func TestEveryStrategyHandlesDiscordVoice(t *testing.T) {
-	for _, s := range strategyCatalog {
-		joined := "\x00" + strings.Join(buildArgs(s), "\x00") + "\x00"
-		for _, want := range []string{
-			"--wf-udp=443,19294-19344,50000-50100",
-			"--filter-udp=19294-19344,50000-50100",
-			"--filter-l7=discord,stun",
-			"--dpi-desync-repeats=6",
-		} {
-			if !strings.Contains(joined, "\x00"+want+"\x00") {
-				t.Fatalf("strategy %q missing %q", s.ID, want)
-			}
-		}
-	}
 }

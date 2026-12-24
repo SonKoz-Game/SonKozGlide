@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -36,7 +35,6 @@ const (
 const TargetDirName = "SonKozGlide"
 
 const (
-	startupStableWindow   = 500 * time.Millisecond
 	restartBaseDelay      = 2 * time.Second
 	restartMaxDelay       = 30 * time.Second
 	crashRestartDelay     = 250 * time.Millisecond
@@ -52,7 +50,7 @@ const (
 	maxLogReadBytes       = 64 * 1024
 	setupChunkSize        = 64 * 1024
 	adaptiveStateFile     = "adaptive_profiles.json"
-	adaptiveStateVer      = 2
+	adaptiveStateVer      = 4
 	adaptiveAlpha         = 0.35
 	adaptiveFreshWindow   = 14 * 24 * time.Hour
 	dohLookupTimeout      = 2 * time.Second
@@ -113,12 +111,10 @@ var (
 	mu                        sync.Mutex
 	adaptiveMu                sync.Mutex
 	dnsCacheMu                sync.Mutex
-	winwsProcess              *exec.Cmd
-	processDone               chan struct{}
+	activeSession             *session
 	isIntentionalStop         bool
 	autoRestart               bool
 	restartFailures           int
-	currentLogFile            *os.File
 	currentProfile            ISPProfile = ISPAuto
 	activeStrategy            string
 	currentPhase              Phase = PhaseIdle
@@ -448,7 +444,7 @@ func IsProcessRunning() bool {
 }
 
 func Setup(embeddedFiles fs.FS) error {
-	started := time.Now()
+	started, uptime := time.Now(), processUptime()
 	targetDir := getTargetDir()
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return err
@@ -490,12 +486,32 @@ func Setup(embeddedFiles fs.FS) error {
 		updated++
 		components = append(components, BootFile{Name: file.Name(), Bytes: info.Size(), Updated: true})
 	}
-	_ = os.Remove(filepath.Join(targetDir, legacyBrokerExe))
+	removeLegacyComponents(targetDir)
 
 	took := time.Since(started)
 	recordSetupStats(components, updated, took)
-	appendEngineLog(fmt.Sprintf("setup: %d files, %d updated in %dms (process up %dms)", len(components), updated, took.Milliseconds(), processUptime().Milliseconds()))
+	appendEngineLog(fmt.Sprintf("setup: %d files, %d updated in %dms (process was up %dms before)", len(components), updated, took.Milliseconds(), uptime.Milliseconds()))
 	return nil
+}
+
+// removeLegacyComponents deletes what releases up to 1.6 kept next to the
+// driver. An old process may still be using it.
+func removeLegacyComponents(targetDir string) {
+	stopped := false
+	for _, name := range legacyComponents {
+		path := filepath.Join(targetDir, name)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if os.Remove(path) == nil {
+			continue
+		}
+		if !stopped {
+			stopped = true
+			CleanOldServices()
+		}
+		_ = os.Remove(path)
+	}
 }
 
 func sameEmbeddedFile(embeddedFiles fs.FS, source string, destPath string, size int64, buffers []byte) bool {
@@ -551,7 +567,7 @@ func writeEmbeddedFile(embeddedFiles fs.FS, source string, destPath string) erro
 
 func Start() error {
 	mu.Lock()
-	if isProcessAlive(winwsProcess) {
+	if activeSession.alive() {
 		isIntentionalStop = false
 		autoRestart = true
 		healthy := connectionHealthy
@@ -663,14 +679,14 @@ func warmProbeDNS() {
 	wg.Wait()
 }
 
-func monitorService(p *brokerProc, generation uint64) {
+func monitorService(p *session, generation uint64) {
 	<-p.done
 
 	duration := time.Since(p.started)
 	current := p.strategy.ID
 
 	mu.Lock()
-	isCurrentProcess := winwsProcess == p.cmd
+	isCurrentProcess := activeSession == p
 	shouldRestart := isCurrentProcess && !isIntentionalStop && autoRestart
 	wasConnectionHealthy := connectionHealthy
 	wasHealthRestart := false
@@ -678,16 +694,12 @@ func monitorService(p *brokerProc, generation uint64) {
 	if isCurrentProcess {
 		wasHealthRestart = healthTriggeredRestart
 		healthTriggeredRestart = false
-		winwsProcess = nil
-		processDone = nil
+		activeSession = nil
 		connectionHealthy = false
 		if healthCheckCancel != nil {
 			healthCheckCancel()
 			healthCheckCancel = nil
 		}
-	}
-	if currentLogFile == p.logFile {
-		currentLogFile = nil
 	}
 
 	failures := restartFailures
@@ -703,10 +715,6 @@ func monitorService(p *brokerProc, generation uint64) {
 	}
 	mu.Unlock()
 
-	if p.logFile != nil {
-		_ = p.logFile.Close()
-	}
-
 	if !shouldRestart {
 		return
 	}
@@ -717,11 +725,11 @@ func monitorService(p *brokerProc, generation uint64) {
 		recordProfileFailure(current, "health recovery cycle", false, false)
 		firstDelay = healthRestartDelay
 	} else {
-		recordProfileFailure(current, fmt.Sprintf("process exited after %s", duration.Round(time.Second)), false, true)
+		// A strategy that worked is not to blame when the driver goes away.
 		if wasConnectionHealthy && duration >= crashRestartMinUptime {
 			firstDelay = crashRestartDelay
-		}
-		if duration < 30*time.Second || !wasConnectionHealthy {
+		} else {
+			recordProfileFailure(current, fmt.Sprintf("capture ended after %s", duration.Round(time.Second)), false, true)
 			demoted = current
 		}
 	}
@@ -781,9 +789,9 @@ func reconnect(preferred string, demoted string, generation uint64) error {
 	return connectStrategies(ctx, run, PhaseRecovering, strategyOrder(preferred, demoted), admit)
 }
 
-func setPhaseForProcess(cmd *exec.Cmd, phase Phase, detail string) {
+func setPhaseForSession(p *session, phase Phase, detail string) {
 	mu.Lock()
-	current := winwsProcess == cmd && !isIntentionalStop
+	current := activeSession == p && !isIntentionalStop
 	mu.Unlock()
 
 	if current {
@@ -791,7 +799,8 @@ func setPhaseForProcess(cmd *exec.Cmd, phase Phase, detail string) {
 	}
 }
 
-func healthCheckLoop(ctx context.Context, cmd *exec.Cmd, strategy string, firstCheck time.Duration) {
+func healthCheckLoop(ctx context.Context, p *session, firstCheck time.Duration) {
+	strategy := p.strategy.ID
 	if !sleepContext(ctx, firstCheck) {
 		return
 	}
@@ -814,8 +823,8 @@ func healthCheckLoop(ctx context.Context, cmd *exec.Cmd, strategy string, firstC
 				appendEngineLog("waiting for internet connection; keeping service running")
 				lastOfflineLogAt = time.Now()
 			}
-			markConnectionUnverified(cmd)
-			setPhaseForProcess(cmd, PhaseRecovering, "internet baglantisi bekleniyor")
+			markConnectionUnverified(p)
+			setPhaseForSession(p, PhaseRecovering, "internet baglantisi bekleniyor")
 			if !sleepContext(ctx, healthInterval) {
 				return
 			}
@@ -824,7 +833,7 @@ func healthCheckLoop(ctx context.Context, cmd *exec.Cmd, strategy string, firstC
 		if state == healthOK {
 			lastLoggedIssue = ""
 			consecutiveUnhealthy = 0
-			markConnectionHealthy(cmd)
+			markConnectionHealthy(p)
 		} else {
 			if state == healthUnhealthy {
 				consecutiveUnhealthy++
@@ -835,7 +844,7 @@ func healthCheckLoop(ctx context.Context, cmd *exec.Cmd, strategy string, firstC
 				lastIssueLogAt = time.Now()
 			}
 			if consecutiveUnhealthy >= healthRestartAfter && !inFallbackCooldown() {
-				restartUnhealthyService(cmd, reason)
+				restartUnhealthyService(p, reason)
 				return
 			}
 		}
@@ -1222,9 +1231,9 @@ func formatHealthSummary(metrics []probeMetric) string {
 	return strings.Join(parts, ", ")
 }
 
-func markConnectionHealthy(cmd *exec.Cmd) {
+func markConnectionHealthy(p *session) {
 	mu.Lock()
-	if winwsProcess != cmd {
+	if activeSession != p {
 		mu.Unlock()
 		return
 	}
@@ -1239,17 +1248,17 @@ func markConnectionHealthy(cmd *exec.Cmd) {
 	setPhase(PhaseRunning, "")
 }
 
-func markConnectionUnverified(cmd *exec.Cmd) {
+func markConnectionUnverified(p *session) {
 	mu.Lock()
-	if winwsProcess == cmd {
+	if activeSession == p {
 		connectionHealthy = false
 	}
 	mu.Unlock()
 }
 
-func restartUnhealthyService(cmd *exec.Cmd, reason string) {
+func restartUnhealthyService(p *session, reason string) {
 	mu.Lock()
-	if winwsProcess != cmd || isIntentionalStop || !autoRestart {
+	if activeSession != p || isIntentionalStop || !autoRestart {
 		mu.Unlock()
 		return
 	}
@@ -1259,9 +1268,7 @@ func restartUnhealthyService(cmd *exec.Cmd, reason string) {
 
 	appendEngineLog("health recovery restarting service: " + reason)
 	setPhase(PhaseRecovering, "baglanti tazeleniyor")
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	p.stop()
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) bool {
@@ -1333,8 +1340,8 @@ func haltService() {
 	healthTriggeredRestart = false
 	activeStrategy = ""
 	fallbackUntil = time.Time{}
-	proc := winwsProcess
-	done := processDone
+	current := activeSession
+	activeSession = nil
 	cancel := healthCheckCancel
 	healthCheckCancel = nil
 	serviceGeneration++
@@ -1344,24 +1351,10 @@ func haltService() {
 		cancel()
 	}
 
-	if proc != nil && proc.Process != nil {
-		_ = proc.Process.Kill()
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-			}
-		}
+	if current != nil {
+		current.stop()
 	}
-
-	mu.Lock()
-	if winwsProcess == proc {
-		winwsProcess = nil
-		processDone = nil
-	}
-	currentLogFile = nil
-	mu.Unlock()
-
+	closeCapture()
 	CleanOldServices()
 }
 

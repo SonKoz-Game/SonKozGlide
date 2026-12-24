@@ -21,7 +21,9 @@ import java.util.TimeZone
 
 class GlideVpnService : VpnService() {
 
-    private var tun: ParcelFileDescriptor? = null
+    // Whether the user wants the tunnel, set on the main thread. Everything
+    // else that changes is touched on the lifecycle thread alone.
+    @Volatile private var wanted = false
     @Volatile private var tunnel: Tunnel? = null
     private val worker = HandlerThread("glide-lifecycle").apply { start() }
     private val lifecycle by lazy { android.os.Handler(worker.looper) }
@@ -33,6 +35,8 @@ class GlideVpnService : VpnService() {
         const val ACTION_STOP = "com.sonkoz.glide.STOP"
         private const val CHANNEL_ID = "glide_vpn"
         private const val NOTIFICATION_ID = 1
+        private const val PREFS = "glide"
+        private const val PREF_STRATEGY = "strategy"
 
         private const val DNS_V4 = "10.111.0.53"
         private const val DNS_V6 = "fd00:5100:6b6f::53"
@@ -60,7 +64,7 @@ class GlideVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stop()
+                stop(startId)
                 return START_NOT_STICKY
             }
             else -> start()
@@ -69,13 +73,18 @@ class GlideVpnService : VpnService() {
     }
 
     private fun start() {
-        if (tunnel != null) return
+        val running = wanted && tunnel != null
+        wanted = true
+        // Android demands this for every foreground start, also a repeated one.
+        startForeground(NOTIFICATION_ID, buildNotification(if (running) Phase.ACIK else Phase.ACILIYOR))
+        if (running) return
         GlideState.setPhase(Phase.ACILIYOR)
-        startForeground(NOTIFICATION_ID, buildNotification(Phase.ACILIYOR))
         lifecycle.post { bringUp() }
     }
 
     private fun bringUp() {
+        if (!wanted || tunnel != null) return
+        var tun: ParcelFileDescriptor? = null
         try {
             applyLocalZone()
             val builder = Builder()
@@ -99,24 +108,41 @@ class GlideVpnService : VpnService() {
             opts.dnsV4 = DNS_V4
             opts.dnsV6 = DNS_V6
             opts.verifyOnStart = true
+            opts.strategy = preferences().getString(PREF_STRATEGY, "")
 
             val logger = Logger { line ->
                 GlideState.setDetail(line)
-                tunnel?.let { GlideState.setStrategy(it.activeStrategy()) }
+                tunnel?.let { rememberStrategy(it.activeStrategy()) }
             }
-            tunnel = Glide.start(pfd.detachFd().toLong(), opts, logger)
-            GlideState.setStrategy(tunnel?.activeStrategy() ?: "")
+            val opened = Glide.start(pfd.detachFd().toLong(), opts, logger)
+            tunnel = opened
+            GlideState.setStrategy(opened.activeStrategy())
+            watchNetwork()
+            // A stop that came meanwhile is next in line on this thread.
+            if (!wanted) return
             GlideState.setPhase(Phase.ACIK)
             updateNotification(Phase.ACIK)
-            watchNetwork()
         } catch (e: Exception) {
             GlideState.setDetail(e.message ?: "hata")
-            tunnel = null
-            closeTun()
+            try {
+                tun?.close()
+            } catch (_: Exception) {
+            }
+            takeDown()
+            wanted = false
             GlideState.setPhase(Phase.HATA)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    private fun preferences() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // The next start then begins with the strategy that worked last.
+    private fun rememberStrategy(id: String) {
+        if (id == GlideState.strategy.value) return
+        GlideState.setStrategy(id)
+        preferences().edit().putString(PREF_STRATEGY, id).apply()
     }
 
     private fun selectApps(builder: Builder) {
@@ -135,19 +161,23 @@ class GlideVpnService : VpnService() {
 
     // This app is outside the tunnel, so its default network is the real one.
     private fun watchNetwork() {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        network = manager.activeNetwork
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(available: Network) {
-                val previous = network
-                network = available
-                if (previous != null && previous != available) tunnel?.networkChanged()
+                lifecycle.post {
+                    if (network != available) {
+                        network = available
+                        tunnel?.networkChanged()
+                    }
+                }
+            }
+
+            override fun onLost(lost: Network) {
+                lifecycle.post { if (network == lost) network = null }
             }
         }
-        val manager = getSystemService(ConnectivityManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.registerDefaultNetworkCallback(callback, lifecycle)
-        } else {
-            manager.registerDefaultNetworkCallback(callback)
-        }
+        manager.registerDefaultNetworkCallback(callback)
         networkCallback = callback
     }
 
@@ -157,33 +187,27 @@ class GlideVpnService : VpnService() {
         network = null
     }
 
-    private fun stop() {
-        unwatchNetwork()
-        if (tunnel == null && tun == null) {
-            GlideState.setPhase(Phase.KAPALI)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
+    private fun stop(startId: Int? = null) {
+        wanted = false
+        if (GlideState.phase.value == Phase.ACIK || GlideState.phase.value == Phase.ACILIYOR) {
+            GlideState.setPhase(Phase.KAPANIYOR)
+            updateNotification(Phase.KAPANIYOR)
         }
-        GlideState.setPhase(Phase.KAPANIYOR)
-        updateNotification(Phase.KAPANIYOR)
-        val t = tunnel
-        tunnel = null
         lifecycle.post {
-            t?.stop()
-            closeTun()
+            takeDown()
+            if (wanted) return@post // started again meanwhile
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
             GlideState.setPhase(Phase.KAPALI)
+            if (startId == null) stopSelf() else stopSelf(startId)
         }
     }
 
-    private fun closeTun() {
-        try {
-            tun?.close()
-        } catch (_: Exception) {
-        }
-        tun = null
+    // The core owns the TUN descriptor and closes it.
+    private fun takeDown() {
+        unwatchNetwork()
+        val t = tunnel
+        tunnel = null
+        t?.stop()
     }
 
     override fun onRevoke() {
@@ -191,11 +215,8 @@ class GlideVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        unwatchNetwork()
-        val t = tunnel
-        tunnel = null
-        t?.stop()
-        closeTun()
+        wanted = false
+        lifecycle.post { takeDown() }
         worker.quitSafely()
         super.onDestroy()
     }

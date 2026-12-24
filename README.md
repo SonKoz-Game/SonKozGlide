@@ -1,21 +1,26 @@
 # SonKoz Glide
 
 Türkiye'deki internet servis sağlayıcılarının DPI (derin paket inceleme) tabanlı
-engellerini aşmak için Windows masaüstü uygulaması. Discord, Roblox ve diğer
-platformlara erişimi tek tuşla açar. VPN değildir: trafiğiniz hiçbir sunucuya
+engellerini aşmak için Windows masaüstü uygulaması. Discord, Roblox ve erişim
+engeli olan diğer siteleri tek tuşla açar. VPN değildir: trafiğiniz hiçbir sunucuya
 yönlendirilmez, sadece bilgisayarınızdan çıkan paketlerin biçimi değiştirilir.
 
-> **English:** SonKoz Glide is a Windows desktop app (Go + Wails) that wraps
-> [zapret](https://github.com/bol-van/zapret)'s `winws` to bypass DPI-based
-> blocking by Turkish ISPs. It measures which desync strategy actually works on
+> **English:** SonKoz Glide is a Windows desktop app (Go + Wails) with its own
+> packet engine that bypasses DPI-based blocking by Turkish ISPs, on any HTTPS
+> site and without a list. It measures which desync strategy actually works on
 > the user's line, verifies it with real TLS handshakes, and keeps monitoring it.
 > Not a VPN — no traffic leaves through a third-party server.
 
 ## Nasıl çalışır
 
-- **Paket düzenleme:** [zapret](https://github.com/bol-van/zapret)'in `winws`
-  aracı, [WinDivert](https://github.com/basil00/WinDivert) sürücüsüyle sadece
-  hedef alan adlarına giden TLS/QUIC el sıkışmalarını değiştirir.
+- **Kendi paket motoru:** Go ile yazılmış motor
+  ([`internal/desync`](internal/desync), [`internal/divert`](internal/divert))
+  uygulamanın içinde çalışır ve [WinDivert](https://github.com/basil00/WinDivert)
+  sürücüsüyle yalnızca bağlantıların ilk paketlerini değiştirir. İndirme
+  trafiği motora hiç, yükleme trafiği neredeyse hiç uğramaz.
+- **Listesiz çalışma:** Erişim engeli olan `https` siteleri, bir listeye
+  eklenmeden açılır. Korumayla uyuşmayan bir site kendiliğinden istisna yapılır.
+  Bu bilgi yalnızca bellekte tutulur; dosyaya ve kayda yazılmaz.
 - **Hatta ölçülen strateji:** Her bağlantıda bir strateji kataloğu
   ([`internal/engine/strategy.go`](internal/engine/strategy.go)) sırayla denenir;
   her aday gerçek Discord/Roblox sunucularına yapılan el sıkışmalarıyla
@@ -33,8 +38,11 @@ yönlendirilmez, sadece bilgisayarınızdan çıkan paketlerin biçimi değişti
   kapanır; bağlantı arka planda sürer ve sistem tepsisinde yalnızca küçük
   çekirdek kalır.
 
-Kapsanan platformlar [`rules/rules.yaml`](rules/rules.yaml) dosyasında tanımlıdır:
-Discord, Roblox, OpenAI, Telegram, YouTube, Meta (Instagram, WhatsApp) ve VK (VK Video).
+[`rules/rules.yaml`](rules/rules.yaml) dosyasındaki platformlar (Discord, Roblox,
+OpenAI, Telegram, YouTube, Meta ve VK) her modda ilk paketten itibaren korunur.
+
+Açılamayanlar: IP adresi tümden kapatılan siteler, Türkiye'yi kendisi engelleyen
+siteler ve `http://` ile açılan bazı adresler.
 
 ## Kullanım
 
@@ -89,8 +97,8 @@ Dosyaya körü körüne güvenmek zorunda değilsiniz:
 kategori, ağ paketlerini değiştirebilen araçlar için kullanılır; WinDivert,
 GoodbyeDPI ve zapret gibi açık kaynak araçların da kullandığı sürücüdür.
 
-**Uygulamanın sisteminizde yaptıkları:** Bağlantı açıkken `winws.exe`
-çalıştırılır. İsteğe bağlı olarak DNS sunucuları şifreli DNS'e (Cloudflare,
+**Uygulamanın sisteminizde yaptıkları:** Bağlantı açıkken WinDivert sürücüsü
+kullanılır. İsteğe bağlı olarak DNS sunucuları şifreli DNS'e (Cloudflare,
 Google) ve TCP/MTU ayarları düzeltilmiş değerlere çevrilir. Bağlantı
 kapatıldığında önceki ayarlar geri yüklenir. Uygulama telemetri veya kişisel
 veri toplamaz; ayarlar ve kayıtlar yalnızca bilgisayarınızda tutulur.
@@ -110,13 +118,13 @@ Uygulamanın kendi açtığı ağ bağlantıları:
 **Tercihler → Glide'ı bilgisayardan kaldır** Glide'ın yaptığı her değişikliği
 geri alır ve dosyalarını siler:
 
-- Bağlantıyı ve Glide klasöründen çalışan her süreci (ör. sahipsiz kalmış
-  `winws.exe`) durdurur; DNS, TCP ve MTU ayarlarını önceki değerlerine döndürür.
+- Bağlantıyı ve Glide klasöründen çalışan her süreci (ör. eski sürümlerden
+  kalan `winws.exe`) durdurur; DNS, TCP ve MTU ayarlarını önceki değerlerine döndürür.
 - Başlangıç görevini (Görev Zamanlayıcı → `SonKozGlide`) siler.
 - WinDivert sürücüsünü durdurup kaydını kaldırır. Glide'ın sürücüsünü o anda
   başka bir uygulama kullanıyorsa önce o uygulama kapatılır. Sürücü başka bir
   uygulamaya aitse dokunulmaz.
-- `C:\ProgramData\SonKozGlide` (bileşenler, kural listesi, öğrenilen modlar,
+- `C:\ProgramData\SonKozGlide` (sürücü, öğrenilen modlar,
   kayıtlar), `%USERPROFILE%\.sonkoz` (ayarlar) ve `%APPDATA%\<exe adı>`
   (arayüz önbelleği) klasörlerini siler.
 - Pencere kapandıktan sonra uygulama dosyasının kendisini siler.
@@ -186,28 +194,42 @@ takılı kalır. Release sayfasında kullanıcıya görünen adlar ("Windows 64 
 |---|---|
 | `main.go`, `core.go`, `uninstall.go` | Arka plan çekirdeği: sistem tepsisi, otomatik başlatma, güncelleme, kaldırma |
 | `app.go`, `ipc.go`, `window.go` | Ayrı arayüz süreci (`-ui`), Wails bağlamaları ve çekirdekle konuştuğu boru |
-| `internal/engine` | winws yaşam döngüsü, strateji tarama ve doğrulama, sağlık izleme, DNS ve ağ ayarları, kurulum temizliği |
-| `internal/router` | `rules.yaml` dosyasını winws hostlist'ine derler |
+| `internal/desync` | Paket motoru: TLS, QUIC ve ses paketlerinin değiştirilmesi, sorunlu sitelerin tanınması |
+| `internal/divert` | WinDivert sürücüsüyle doğrudan konuşan istemci ve paket süzgeci |
+| `internal/engine` | Bağlantı yaşam döngüsü, strateji tarama ve doğrulama, sağlık izleme, DNS ve ağ ayarları, kurulum temizliği |
+| `internal/router` | `rules.yaml` dosyasını alan adı listesine derler |
 | `internal/settings` | Kullanıcı tercihleri (`%USERPROFILE%\.sonkoz\settings.json`) |
 | `internal/updater` | GitHub Releases üzerinden sürüm kontrolü, ilerlemeli güncelleme |
 | `internal/instance` | Tek kopya kilidi; yeniden başlatmada eski kopyanın kapanmasını bekler |
 | `frontend/` | Arayüz (Vite, saf JavaScript) |
-| `resources/` | Gömülü üçüncü taraf ikililer ve tepsi simgeleri |
+| `resources/` | Gömülü WinDivert sürücüsü ve tepsi simgeleri |
 | `rules/rules.yaml` | Platform ve alan adı listesi |
+
+### Hat testi
+
+`internal/engine/line_test.go` motoru gerçek bağlantıda ölçer. Yönetici izni
+ister ve Glide kapalıyken çalışır:
+
+```powershell
+$env:GLIDE_RULES = "$PWD\rules\rules.yaml"
+$env:GLIDE_BLOCKED = "engelli1.com,engelli2.com"
+$env:GLIDE_OPEN = "github.com,example.com"
+go test -tags line ./internal/engine -run "TestLine|TestUnlistedSites|TestStrategiesPerSite" -v
+```
 
 ### Yeni bir platform eklemek
 
 [`rules/rules.yaml`](rules/rules.yaml) içine platformu ve alan adlarını ekleyin.
 Paylaşılan altyapı alan adlarını (ör. `auth0.com`, `gvt1.com`, ödeme
-sağlayıcıları) eklemeyin: hostlist son ekle eşleştiği için o altyapıyı kullanan
+sağlayıcıları) eklemeyin: liste son ekle eşleştiği için o altyapıyı kullanan
 tüm sitelerin trafiği değiştirilir. `internal/router/ruleset_test.go` bu
 durumu denetler.
 
 ## Lisans
 
 SonKoz Glide'ın kaynak kodu [MIT Lisansı](LICENSE) ile yayınlanmıştır.
-Gömülü üçüncü taraf bileşenler (zapret/winws — MIT, WinDivert — LGPL-3.0/GPL-2.0,
-Cygwin — LGPL-3.0) kendi lisanslarına tabidir; ayrıntılar
+Gömülü WinDivert sürücüsü LGPL-3.0/GPL-2.0 lisanslıdır; paket motorunun
+yöntemleri zapret'ten (MIT) gelir. Ayrıntılar
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) dosyasındadır.
 
 Bu yazılım "olduğu gibi" sunulur. Kullanımın bulunduğunuz ülkenin mevzuatına

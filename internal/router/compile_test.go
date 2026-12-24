@@ -1,8 +1,6 @@
 package router
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -107,35 +105,6 @@ platforms:
 	got := rs.HostlistProjection()
 	if len(got) != 2 || got[0] != "alpha.com" || got[1] != "zeta.com" {
 		t.Fatalf("expected a sorted, deduplicated projection, got %v", got)
-	}
-}
-
-func TestWriteHostlistReplacesTheFileAtomically(t *testing.T) {
-	rs, err := Compile([]byte("version: t\nplatforms:\n  a: { categories: { c: { domains: [example.com] } } }\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "list.txt")
-	if err := os.WriteFile(path, []byte("stale\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := WriteHostlist(path, rs); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "example.com\n" {
-		t.Fatalf("unexpected hostlist content: %q", data)
-	}
-
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Fatal("the temporary file must not survive a successful write")
 	}
 }
 

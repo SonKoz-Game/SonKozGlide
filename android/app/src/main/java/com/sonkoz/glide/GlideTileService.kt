@@ -33,12 +33,12 @@ class GlideTileService : TileService() {
     override fun onClick() {
         super.onClick()
         when (GlideState.phase.value) {
-            Phase.ACIK, Phase.HATA -> {
+            Phase.ACIK -> {
                 startService(
                     Intent(this, GlideVpnService::class.java).setAction(GlideVpnService.ACTION_STOP)
                 )
             }
-            Phase.KAPALI -> {
+            Phase.KAPALI, Phase.HATA -> {
                 val prepare = VpnService.prepare(this)
                 if (prepare != null) {
                     val activity = Intent(this, MainActivity::class.java)

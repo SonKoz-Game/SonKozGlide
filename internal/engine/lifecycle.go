@@ -154,7 +154,7 @@ func statusLocked() Status {
 	return Status{
 		Phase:   currentPhase,
 		Active:  isActivePhase(currentPhase),
-		Healthy: connectionHealthy && isProcessAlive(winwsProcess),
+		Healthy: connectionHealthy && activeSession.alive(),
 		Profile: activeStrategy,
 		Detail:  phaseDetail,
 	}
